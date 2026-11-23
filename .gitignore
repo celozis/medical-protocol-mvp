@@ -20,3 +20,13 @@ dist/
 *.pem
 *.pfx
 *.p12
+
+# Android: local tools, model assets and signing material.
+.gradle/
+local.properties
+*.jks
+*.keystore
+android/app/src/main/assets/generated/
+
+# Local issue tracker.
+/.scratch/

@@ -142,16 +142,19 @@ def _blocks(text, limit=2200, overlap=250):
         yield text[start:]
 
 
+def response_schema(properties):
+    return {"type": "object", "required": ["items"], "additionalProperties": False,
+            "properties": {"items": {"type": "array", "items": {
+                "type": "object", "properties": properties,
+                "required": list(properties), "additionalProperties": False}}}}
+
+
 def _response_rows(port, prompt, text, properties):
-    schema = {"type": "object", "required": ["items"], "additionalProperties": False,
-              "properties": {"items": {"type": "array", "items": {
-                  "type": "object", "properties": properties,
-                  "required": list(properties), "additionalProperties": False}}}}
     result = _request(port, "/v1/chat/completions", {
         "messages": [{"role": "system", "content": prompt},
                      {"role": "user", "content": text}],
         "temperature": 0, "seed": 42, "max_tokens": 2304,
-        "response_format": {"type": "json_object", "schema": schema},
+        "response_format": {"type": "json_object", "schema": response_schema(properties)},
     })
     try:
         choice = result["choices"][0]

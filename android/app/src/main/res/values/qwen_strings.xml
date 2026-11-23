@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="qwen_open">Проверить Qwen</string>
+    <string name="qwen_title">Разметка Qwen</string>
+    <string name="qwen_input_label">Проверенный текст</string>
+    <string name="qwen_import">Выбрать файл GGUF</string>
+    <string name="qwen_run">Получить разметку</string>
+    <string name="qwen_result">Разметка JSON</string>
+    <string name="qwen_select_model">Для проверки выберите %1$s из «Загрузок».</string>
+    <string name="qwen_model_ready">Модель проверена и готова к работе без сети.</string>
+    <string name="qwen_example">Что вас беспокоит? У меня сухой кашель. Когда он появился? Три дня назад. Есть ли аллергия на лекарства? На пенициллин появляется сыпь.</string>
+    <string name="qwen_example_button">Подставить учебный пример</string>
+    <string name="qwen_enter_short_text">Введите короткий учебный текст до 2200 символов.</string>
+    <string name="qwen_check_weights">Импорт и проверка SHA-256…</string>
+    <string name="qwen_check_progress">Импорт и проверка SHA-256… %1$d%%</string>
+    <string name="qwen_timings">Загрузка модели: %1$.2f с\nДо первого токена после загрузки: %2$.2f с\nГенерация: %3$.2f с · %4$d токенов</string>
+    <string name="qwen_error">Ошибка. %1$s</string>
+    <string name="qwen_wait">Дождитесь завершения операции.</string>
+</resources>
