@@ -174,6 +174,25 @@ def _include_pressure_conflicts(transcript, evidence):
             values.add(value)
 
 
+def _value_from_evidence(field, evidence):
+    answers = [row["answer"] for row in evidence if row["answer"]]
+    if not answers:
+        return "", "unanswered"
+    values = [normalize_value(field, answer) for answer in answers]
+    if field.kind == "text":
+        short = {"да", "нет", "не знаю", "не помню", "не уверен", "не уверена"}
+        if any(value.lower().strip(" .!?…") in short for value in values):
+            return "", "review"
+        if field.key == "complaints":
+            values = ["Жалобы отсутствуют." if re.fullmatch(
+                r"(?:жалоб нет|нет жалоб|ничего не беспокоит)[.!]?", value.lower())
+                else value for value in values]
+        return "\n".join(dict.fromkeys(values)), "filled"
+    if "" in values or len(set(values)) > 1:
+        return "", "review"
+    return values[0], "filled"
+
+
 def make_draft(transcript, responses):
     fields = {field.key: {"value": "", "status": "missing", "evidence": []} for field in FIELDS}
     ignored, warnings, seen = [], [], set()
@@ -198,34 +217,13 @@ def make_draft(transcript, responses):
     _include_pressure_conflicts(transcript, fields["pressure"]["evidence"])
     for field in FIELDS:
         item = fields[field.key]
-        if not item["evidence"]:
-            continue
-        answers = [row["answer"] for row in item["evidence"] if row["answer"]]
-        if not answers:
-            item["status"] = "unanswered"
-            continue
-        values = [normalize_value(field, value) for value in answers]
-        if field.kind == "text":
-            short = {"да", "нет", "не знаю", "не помню", "не уверен", "не уверена"}
-            if any(value.lower().strip(" .!?…") in short for value in values):
-                item["status"] = "review"
-                continue
-            if field.key == "complaints":
-                values = ["Жалобы отсутствуют." if re.fullmatch(
-                    r"(?:жалоб нет|нет жалоб|ничего не беспокоит)[.!]?", value.lower())
-                    else value for value in values]
-            item["value"] = "\n".join(dict.fromkeys(values))
-        elif "" in values or len(set(values)) > 1:
-            item["status"] = "review"
-            continue
-        else:
-            item["value"] = values[0]
-        item["status"] = "filled"
+        if item["evidence"]:
+            item["value"], item["status"] = _value_from_evidence(field, item["evidence"])
     return {"form": FORM_ID, "source_text": transcript, "fields": fields,
             "off_topic": ignored, "warnings": list(dict.fromkeys(warnings))}
 
 
-def check_draft(draft):
+def check_draft(draft, *, verify_values=False):
     """В открытом сеансе проверяем структуру черновика и привязку цитат."""
     def valid_evidence(rows):
         return isinstance(rows, list) and all(
@@ -246,6 +244,9 @@ def check_draft(draft):
                 or bool(item["value"].strip()) != (item["status"] in {"filled", "edited"})
                 or (item["value"] and normalize_value(BY_KEY[key], item["value"]) != item["value"])):
             raise ValueError("Некорректные данные поля")
+        if (verify_values and item["status"] == "filled"
+                and _value_from_evidence(BY_KEY[key], item["evidence"]) != (item["value"], "filled")):
+            raise ValueError("Значение поля не следует из цитат")
     if not valid_evidence(draft.get("off_topic")) or not isinstance(draft.get("warnings"), list) or not all(
             isinstance(warning, str) for warning in draft["warnings"]):
         raise ValueError("Некорректные сведения о разметке")

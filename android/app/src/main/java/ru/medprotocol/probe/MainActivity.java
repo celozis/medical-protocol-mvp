@@ -8,7 +8,6 @@ import android.graphics.Color;
 import android.media.*;
 import android.net.Uri;
 import android.os.Bundle;
-import android.os.SystemClock;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.*;
@@ -23,13 +22,12 @@ public final class MainActivity extends Activity {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private TextView status, sourceLabel, transcript;
     private EditText checkedText;
-    private Button record, choose, run, save, qwen, draft;
+    private Button record, choose, run, save, qwen, draft, openSession;
     private ProgressBar spinner;
     private File source;
     private JSONObject result;
     private volatile boolean recording, busy;
     private AudioRecord microphone;
-    private long reviewStarted;
 
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
     private TextView label(LinearLayout parent, String value, int size) {
@@ -46,6 +44,7 @@ public final class MainActivity extends Activity {
         record.setEnabled(!busy || recording); record.setText(recording ? "Остановить запись" : "Записать учебный диалог");
         save.setEnabled(!busy && !recording && result != null);
         qwen.setEnabled(!busy && !recording);
+        openSession.setEnabled(!busy && !recording);
         draft.setEnabled(!busy && !recording && result != null);
         checkedText.setEnabled(!busy && !recording && result != null);
         spinner.setVisibility(busy ? View.VISIBLE : View.GONE);
@@ -66,6 +65,7 @@ public final class MainActivity extends Activity {
         run = button(page, "Распознать на телефоне");
         spinner = new ProgressBar(this); page.addView(spinner);
         status = label(page, "Модель входит в APK. Интернет для обработки не нужен.", 16);
+        openSession = button(page, getString(R.string.session_open));
         qwen = button(page, getString(R.string.qwen_open));
         label(page, "Исходная расшифровка", 20);
         transcript = label(page, "", 16); transcript.setTextIsSelectable(true);
@@ -93,6 +93,7 @@ public final class MainActivity extends Activity {
             else startRecording();
         });
         run.setOnClickListener(v -> recognize());
+        openSession.setOnClickListener(v -> startActivity(new Intent(this, DraftActivity.class)));
         qwen.setOnClickListener(v -> startActivity(new Intent(this, QwenActivity.class)
             .putExtra(QwenActivity.VERIFIED_TEXT, checkedText.getText().toString())));
         draft.setOnClickListener(v -> openDraft());
@@ -119,18 +120,14 @@ public final class MainActivity extends Activity {
             return;
         }
         try {
-            JSONObject snapshot = new JSONObject(result.toString()).put("text", verifiedText);
-            startActivity(new Intent(this, DraftActivity.class)
-                .putExtra(DraftActivity.RECOGNITION, snapshot.toString())
-                .putExtra(DraftActivity.REVIEW_MS, SystemClock.elapsedRealtime() - reviewStarted));
-        } catch (org.json.JSONException failure) {
+            startActivity(DraftActivity.newDraft(this, result.getString("transcript"), verifiedText));
+        } catch (IOException | org.json.JSONException failure) {
             error(failure);
         }
     }
 
     private void showResult(JSONObject value) {
         result = value;
-        reviewStarted = SystemClock.elapsedRealtime();
         transcript.setText(value.optString("transcript")); checkedText.setText(value.optString("text"));
         status.setText(String.format(Locale.ROOT,
             "Готово. Аудио: %.1f с\nЗагрузка модели: %.2f с\nРаспознавание: %.2f с · RTF %.3f\nОбщее время: %.2f с",

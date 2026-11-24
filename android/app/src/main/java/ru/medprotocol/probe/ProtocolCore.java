@@ -17,26 +17,37 @@ import java.util.function.Consumer;
 public final class ProtocolCore {
     static JSONObject generateDraft(Context context, JSONObject recognition, long reviewMs, Consumer<String> progress)
             throws Exception {
-        long started = SystemClock.elapsedRealtime();
-        JSONObject outcome = ModelExecution.run(() -> generate(context, new QwenModel(context),
-            recognition.getString("text"), progress));
-        long draftMs = SystemClock.elapsedRealtime() - started;
+        JSONObject outcome = generateDraft(context, recognition.getString("text"), progress);
+        long draftMs = outcome.getLong("draft_ms");
         long asrMs = Math.round(recognition.getDouble("total_seconds") * 1000);
-        return outcome.put("recognition", recognition).put("draft_ms", draftMs).put("review_ms", reviewMs)
+        return outcome.put("recognition", recognition).put("review_ms", reviewMs)
             .put("automatic_ms", asrMs + draftMs).put("total_with_review_ms", asrMs + reviewMs + draftMs);
+    }
+
+    static JSONObject generateDraft(Context context, String text, Consumer<String> progress) throws Exception {
+        long started = SystemClock.elapsedRealtime();
+        JSONObject outcome = ModelExecution.run(() -> generate(context, new QwenModel(context), text, progress));
+        return outcome.put("draft_ms", SystemClock.elapsedRealtime() - started);
     }
 
     private static JSONObject generate(Context context, QwenModel model, String text, Consumer<String> progress)
             throws IOException, JSONException {
         if (!model.isReady()) throw new IOException(context.getString(R.string.draft_model_missing));
+        Engine engine = new Engine(model, progress);
+        JSONObject outcome = new JSONObject(call(context, "generate", text, engine));
+        if (outcome.has("error")) throw new IOException(outcome.getString("error"));
+        return outcome.put("qwen_blocks", engine.timings);
+    }
+
+    static JSONObject editField(Context context, JSONObject draft, String key, String value) throws JSONException {
+        return new JSONObject(call(context, "edit_field", draft.toString(), key, value));
+    }
+
+    static String call(Context context, String method, Object... args) {
         synchronized (ProtocolCore.class) {
             if (!Python.isStarted()) Python.start(new AndroidPlatform(context.getApplicationContext()));
         }
-        Engine engine = new Engine(model, progress);
-        String result = Python.getInstance().getModule("android_protocol").callAttr("generate", text, engine).toString();
-        JSONObject outcome = new JSONObject(result);
-        if (outcome.has("error")) throw new IOException(outcome.getString("error"));
-        return outcome.put("qwen_blocks", engine.timings);
+        return Python.getInstance().getModule("android_protocol").callAttr(method, args).toString();
     }
 
     public static final class Engine {
