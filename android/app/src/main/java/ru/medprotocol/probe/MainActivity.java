@@ -8,6 +8,7 @@ import android.graphics.Color;
 import android.media.*;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.*;
@@ -22,12 +23,13 @@ public final class MainActivity extends Activity {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private TextView status, sourceLabel, transcript;
     private EditText checkedText;
-    private Button record, choose, run, save, qwen;
+    private Button record, choose, run, save, qwen, draft;
     private ProgressBar spinner;
     private File source;
     private JSONObject result;
     private volatile boolean recording, busy;
     private AudioRecord microphone;
+    private long reviewStarted;
 
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
     private TextView label(LinearLayout parent, String value, int size) {
@@ -44,6 +46,7 @@ public final class MainActivity extends Activity {
         record.setEnabled(!busy || recording); record.setText(recording ? "Остановить запись" : "Записать учебный диалог");
         save.setEnabled(!busy && !recording && result != null);
         qwen.setEnabled(!busy && !recording);
+        draft.setEnabled(!busy && !recording && result != null);
         checkedText.setEnabled(!busy && !recording && result != null);
         spinner.setVisibility(busy ? View.VISIBLE : View.GONE);
     }
@@ -54,7 +57,7 @@ public final class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         LinearLayout page = new LinearLayout(this); page.setOrientation(LinearLayout.VERTICAL);
         page.setPadding(dp(24), dp(16), dp(24), dp(32)); page.setBackgroundColor(Color.rgb(240, 253, 250)); scroll.addView(page);
-        label(page, "Проверка GigaAM", 26);
+        label(page, getString(R.string.inspection_title), 26);
         label(page, "Локальное распознавание на Android\nGigaAM v3 CTC int8 · CPU · 4 потока", 16);
         label(page, "Используйте вымышленный учебный диалог. Запись до 120 секунд; во время записи держите приложение открытым.", 16);
         choose = button(page, "Выбрать WAV · 16 кГц · моно");
@@ -71,6 +74,7 @@ public final class MainActivity extends Activity {
         checkedText.setGravity(android.view.Gravity.TOP); checkedText.setHint("Здесь можно исправить расшифровку");
         checkedText.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         checkedLabel.setLabelFor(View.generateViewId()); checkedText.setId(checkedLabel.getLabelFor()); page.addView(checkedText);
+        draft = button(page, getString(R.string.draft_generate));
         save = button(page, "Сохранить результат и замеры JSON");
         setContentView(scroll);
         File previous = new File(getFilesDir(), "last-result.json");
@@ -91,6 +95,7 @@ public final class MainActivity extends Activity {
         run.setOnClickListener(v -> recognize());
         qwen.setOnClickListener(v -> startActivity(new Intent(this, QwenActivity.class)
             .putExtra(QwenActivity.VERIFIED_TEXT, checkedText.getText().toString())));
+        draft.setOnClickListener(v -> openDraft());
         save.setOnClickListener(v -> {
             Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/json").addCategory(Intent.CATEGORY_OPENABLE)
                 .putExtra(Intent.EXTRA_TITLE, "gigaam-android-result.json"); startActivityForResult(intent, 11);
@@ -99,16 +104,33 @@ public final class MainActivity extends Activity {
         boolean debug = (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
         if (debug && getIntent().getBooleanExtra(QwenActivity.RUN_CONTROL, false)) {
             startActivity(new Intent(this, QwenActivity.class).putExtra(QwenActivity.RUN_CONTROL, true));
-        }
-        // Debug-only control file in this application's own private directory, supplied over adb run-as.
-        if (debug && getIntent().getBooleanExtra("run_control", false)) {
+        } else if (debug && getIntent().getBooleanExtra("run_control", false)) {
+            // Control files are supplied into the debug application's private directory via adb run-as.
             source = new File(getFilesDir(), "control.wav"); sourceLabel.setText("Контрольный WAV");
             if (source.isFile()) recognize(); else message("Контрольный файл ещё не передан.");
         }
     }
 
+    private void openDraft() {
+        if (busy || recording || result == null) return;
+        String verifiedText = checkedText.getText().toString();
+        if (verifiedText.trim().isEmpty()) {
+            checkedText.setError(getString(R.string.draft_empty_text));
+            return;
+        }
+        try {
+            JSONObject snapshot = new JSONObject(result.toString()).put("text", verifiedText);
+            startActivity(new Intent(this, DraftActivity.class)
+                .putExtra(DraftActivity.RECOGNITION, snapshot.toString())
+                .putExtra(DraftActivity.REVIEW_MS, SystemClock.elapsedRealtime() - reviewStarted));
+        } catch (org.json.JSONException failure) {
+            error(failure);
+        }
+    }
+
     private void showResult(JSONObject value) {
         result = value;
+        reviewStarted = SystemClock.elapsedRealtime();
         transcript.setText(value.optString("transcript")); checkedText.setText(value.optString("text"));
         status.setText(String.format(Locale.ROOT,
             "Готово. Аудио: %.1f с\nЗагрузка модели: %.2f с\nРаспознавание: %.2f с · RTF %.3f\nОбщее время: %.2f с",
@@ -117,10 +139,11 @@ public final class MainActivity extends Activity {
     private void recognize() {
         if (busy || recording || source == null) return;
         busy = true; clearResult(); controls();
+        File input = source;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         worker.execute(() -> {
             try {
-                JSONObject value = GigaAm.recognize(this, source, this::message);
+                JSONObject value = ModelExecution.run(() -> GigaAm.recognize(this, input, this::message));
                 persist(value);
                 runOnUiThread(() -> { showResult(value); done(); });
             } catch (Throwable e) { error(e); }

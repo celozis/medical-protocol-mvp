@@ -11,7 +11,7 @@ import time
 
 from .model import AppError
 from .protocol import BY_KEY, FIELDS, FORM_TITLE, is_question as _is_question, make_draft, normalize_value
-from .protocol_review import split_unpunctuated_questions
+from .protocol_review import QUESTIONNAIRE, split_unpunctuated_questions
 
 
 FIELD_IDS = [field.key for field in FIELDS] + ["off_topic"]
@@ -149,18 +149,29 @@ def response_schema(properties):
                 "required": list(properties), "additionalProperties": False}}}}
 
 
-def _response_rows(port, prompt, text, properties):
+def _complete(port, prompt, text, schema):
     result = _request(port, "/v1/chat/completions", {
         "messages": [{"role": "system", "content": prompt},
                      {"role": "user", "content": text}],
         "temperature": 0, "seed": 42, "max_tokens": 2304,
-        "response_format": {"type": "json_object", "schema": response_schema(properties)},
+        "response_format": {"type": "json_object", "schema": schema},
     })
     try:
         choice = result["choices"][0]
-        if choice["finish_reason"] != "stop":
-            raise AppError("Модель не завершила разметку. Используйте более короткий текст.")
-        rows = json.loads(choice["message"]["content"])["items"]
+        return choice["finish_reason"], choice["message"]["content"]
+    except (KeyError, IndexError, TypeError) as exc:
+        raise AppError("Не удалось прочитать разметку локальной модели.") from exc
+
+
+def _response_rows(complete, prompt, text, properties):
+    finish_reason, content = complete(prompt, text, response_schema(properties))
+    if finish_reason != "stop":
+        raise AppError("Модель не завершила разметку. Используйте более короткий текст.")
+    try:
+        parsed = json.loads(content)
+        if not isinstance(parsed, dict) or set(parsed) != {"items"}:
+            raise ValueError("Неизвестная структура")
+        rows = parsed["items"]
         if not isinstance(rows, list) or any(
                 not isinstance(row, dict) or set(row) != set(properties)
                 or row["field"] not in FIELD_IDS for row in rows):
@@ -196,9 +207,9 @@ def _explicit_field(line):
     return None
 
 
-def _lines(block):
+def _lines(block, questionnaire=QUESTIONNAIRE):
     if not re.search(r"[.!?\n]", block):
-        return split_unpunctuated_questions(block)
+        return split_unpunctuated_questions(block, questionnaire)
     lines = []
     for line in re.split(r"(?<=[.!?])\s+|\n+", block):
         line = line.strip()
@@ -214,9 +225,9 @@ def _lines(block):
     return lines
 
 
-def _indexed_labels(port, lines):
+def _indexed_labels(complete, lines):
     numbered = "\n".join(f"{index} {line}" for index, line in enumerate(lines, 1))
-    rows = _response_rows(port, INDEX_PROMPT, numbered, INDEX_PROPERTIES)
+    rows = _response_rows(complete, INDEX_PROMPT, numbered, INDEX_PROPERTIES)
     result = []
     for row in rows:
         question, answer = row["question"], row["answer"]
@@ -250,11 +261,11 @@ def _indexed_labels(port, lines):
     return result
 
 
-def _label(port, block):
-    lines = _lines(block)
+def _label(complete, block, questionnaire):
+    lines = _lines(block, questionnaire)
     if len(lines) > 1 and max(map(len, lines)) <= 400:
-        return _indexed_labels(port, lines)
-    rows = _response_rows(port, SYSTEM_PROMPT, block, ROW_PROPERTIES)
+        return _indexed_labels(complete, lines)
+    rows = _response_rows(complete, SYSTEM_PROMPT, block, ROW_PROPERTIES)
     if any(not all(isinstance(row[key], str) for key in ("question", "answer")) for row in rows):
         raise AppError("Модель вернула реплику неизвестного формата.")
     for row in rows:
@@ -267,14 +278,24 @@ def _label(port, block):
     return rows
 
 
-def generate_protocol(transcript, runtime, threads=8, progress=None):
+def build_protocol(transcript, complete, progress=None, questionnaire=QUESTIONNAIRE):
+    """Build a draft from checked text using an injected model completion function.
+
+    complete(system_prompt, user_text, json_schema) returns (finish_reason, content).
+    """
     if not transcript.strip():
         raise AppError("Для протокола нужна расшифровка.")
     blocks = list(_blocks(transcript))
     responses = []
-    with _server(Path(runtime).resolve(), max(1, min(threads, os.cpu_count() or 1))) as port:
-        for index, block in enumerate(blocks, 1):
-            if progress:
-                progress(index, len(blocks))
-            responses.append((block, _label(port, block)))
+    for index, block in enumerate(blocks, 1):
+        if progress:
+            progress(index, len(blocks))
+        responses.append((block, _label(complete, block, questionnaire)))
     return make_draft(transcript, responses)
+
+
+def generate_protocol(transcript, runtime, threads=8, progress=None):
+    if not transcript.strip():
+        raise AppError("Для протокола нужна расшифровка.")
+    with _server(Path(runtime).resolve(), max(1, min(threads, os.cpu_count() or 1))) as port:
+        return build_protocol(transcript, lambda prompt, text, schema: _complete(port, prompt, text, schema), progress)

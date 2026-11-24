@@ -10,7 +10,7 @@ from setup_models import LLAMA_VERSION
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from audio_mvp.protocol_inference import ROW_PROPERTIES, SYSTEM_PROMPT, response_schema
+from audio_mvp.protocol_inference import INDEX_PROPERTIES, ROW_PROPERTIES, SYSTEM_PROMPT, response_schema
 
 
 def labeling_grammar(schema):
@@ -23,6 +23,8 @@ def labeling_grammar(schema):
             return '(' + ' | '.join(literal(literal(value)) for value in node['enum']) + ')'
         if node == {'type': 'string'}:
             return 'string'
+        if node == {'type': 'integer'}:
+            return 'index'
         if node['type'] == 'array':
             item = 'item'
             rules.append(f'{item} ::= {rule(node["items"])}')
@@ -39,7 +41,20 @@ def labeling_grammar(schema):
     root = rule(schema)
     return '\n'.join([f'root ::= {root}', *rules,
                       r'string ::= "\"" ([^"\\\x00-\x1f] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F]{4}))* "\""',
+                      r'index ::= "0" | [1-9] [0-9]{0,3}',
                       r'ws ::= [ \t\r\n]{0,4}', ''])
+
+
+def prepare_protocol_python():
+    target = ROOT / 'android/app/build/generated/protocol-python'
+    core = target / 'audio_mvp'
+    adapter = target / 'android_protocol'
+    core.mkdir(parents=True, exist_ok=True)
+    adapter.mkdir(parents=True, exist_ok=True)
+    for name in ('__init__.py', 'model.py', 'protocol.py', 'protocol_inference.py', 'protocol_review.py'):
+        shutil.copyfile(ROOT / 'audio_mvp' / name, core / name)
+    shutil.copyfile(ROOT / 'android/app/src/main/python_bridge.py', adapter / '__init__.py')
+    shutil.copyfile(ROOT / 'configs/protocol-questionnaire.json', adapter / 'protocol-questionnaire.json')
 
 
 def main():
@@ -57,8 +72,10 @@ def main():
                      'field_ids': ROW_PROPERTIES['field']['enum']}
     (destination / 'config.json').write_text(json.dumps(configuration, ensure_ascii=False, indent=2), encoding='utf-8')
     (destination / 'response.gbnf').write_text(labeling_grammar(schema), encoding='utf-8')
+    (destination / 'indexed.gbnf').write_text(labeling_grammar(response_schema(INDEX_PROPERTIES)), encoding='utf-8')
     shutil.copyfile(args.llama_source / 'LICENSE', destination / 'llama.cpp-LICENSE.txt')
     shutil.copyfile(ROOT / 'licenses/Qwen3B-LICENSE.txt', destination / 'Qwen3B-LICENSE.txt')
+    prepare_protocol_python()
 
 
 if __name__ == '__main__':

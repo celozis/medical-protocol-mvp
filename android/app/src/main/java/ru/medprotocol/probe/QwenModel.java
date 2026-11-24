@@ -17,6 +17,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 
 final class QwenModel {
@@ -27,6 +28,7 @@ final class QwenModel {
     private final String cpuArch;
     private final String systemPrompt;
     private final String grammar;
+    private final String indexedGrammar;
     private final Set<String> fields = new HashSet<>();
 
     QwenModel(Context context) throws IOException, JSONException {
@@ -38,6 +40,7 @@ final class QwenModel {
         cpuArch = config.getString("cpu_arch");
         systemPrompt = config.getString("system_prompt");
         grammar = readAsset(context, "qwen/response.gbnf");
+        indexedGrammar = readAsset(context, "qwen/indexed.gbnf");
         JSONArray ids = config.getJSONArray("field_ids");
         for (int index = 0; index < ids.length(); index++) fields.add(ids.getString(index));
     }
@@ -88,29 +91,41 @@ final class QwenModel {
         }
     }
 
-    JSONObject label(String text, java.util.function.Consumer<String> progress) throws IOException, JSONException {
+    private QwenLabeler.Output complete(String prompt, String text, String constraint,
+                                       Consumer<String> progress) throws IOException {
         if (!isReady()) throw new IOException("Сначала импортируйте модель Qwen.");
         if (text.indexOf('\0') >= 0 || text.contains("<|im_start|>") || text.contains("<|im_end|>")
                 || text.contains("<|endoftext|>")) {
             throw new IOException("Удалите из проверенного текста служебные метки Qwen.");
         }
-        QwenLabeler labeler = new QwenLabeler(systemPrompt, grammar, fields,
-            (prompt, input, constraint, status) -> QwenNative.run(model, prompt, input, constraint, status));
+        return QwenNative.run(model, prompt, text, constraint, progress);
+    }
+
+    QwenLabeler.Output completeBlock(String prompt, String text, boolean indexed,
+                                     Consumer<String> progress) throws IOException {
+        return complete(prompt, text, indexed ? indexedGrammar : grammar, progress);
+    }
+
+    JSONObject label(String text, Consumer<String> progress) throws IOException, JSONException {
+        QwenLabeler labeler = new QwenLabeler(systemPrompt, grammar, fields, this::complete);
         QwenLabeler.Labeling labeling = labeler.label(text, progress);
-        QwenLabeler.Output timing = labeling.metrics();
-        return new JSONObject().put("format", "medical-protocol-qwen-probe").put("model", filename())
+        return timings(labeling.metrics(), false).put("format", "medical-protocol-qwen-probe")
+            .put("finish_reason", "stop").put("text", text).put("markup", labeling.markup());
+    }
+
+    JSONObject timings(QwenLabeler.Output timing, boolean indexed) throws JSONException {
+        return new JSONObject().put("model", filename())
             .put("model_sha256", sha256).put("llama_version", llamaVersion).put("backend", "CPU")
             .put("cpu_arch", cpuArch)
             .put("threads", QwenNative.THREADS).put("context_tokens", QwenNative.CONTEXT)
             .put("batch_tokens", QwenNative.BATCH_SIZE).put("microbatch_tokens", QwenNative.BATCH_SIZE)
             .put("max_output_tokens", QwenNative.MAX_TOKENS).put("temperature", 0)
-            .put("grammar", "protocol-quote-schema").put("finish_reason", "stop")
+            .put("grammar", indexed ? "protocol-indexed-schema" : "protocol-quote-schema")
             .put("device", android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL)
-            .put("android", android.os.Build.VERSION.RELEASE).put("text", text)
+            .put("android", android.os.Build.VERSION.RELEASE)
             .put("load_ms", timing.loadMs()).put("prefill_ms", timing.prefillMs())
             .put("first_token_after_load_ms", timing.firstTokenMs()).put("generation_ms", timing.generationMs())
-            .put("prompt_tokens", timing.promptTokens()).put("output_tokens", timing.outputTokens())
-            .put("markup", labeling.markup());
+            .put("prompt_tokens", timing.promptTokens()).put("output_tokens", timing.outputTokens());
     }
 
     private IOException wrongWeights() {

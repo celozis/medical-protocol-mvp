@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="inspection_title">Подготовка осмотра</string>
+    <string name="draft_generate">Сформировать черновик</string>
+    <string name="draft_title">Черновик протокола</string>
+    <string name="draft_prepare">Подготовка проверенного текста…</string>
+    <string name="draft_interrupted">Экран был пересоздан во время обработки. Повторите формирование.</string>
+    <string name="draft_ready">Подтверждено полей: %1$d из %2$d · обработка текста: %3$.1f с</string>
+    <string name="draft_retry">Повторить формирование</string>
+    <string name="draft_failed">Черновик не сформирован. %1$s</string>
+    <string name="draft_review">Что уточнить · %1$d</string>
+    <string name="draft_fields">Поля протокола</string>
+    <string name="draft_review_conflicts">Спорные или неподтверждённые сведения</string>
+    <string name="draft_review_item">%1$s — %2$s</string>
+    <string name="draft_hide_panel">Свернуть · %1$s</string>
+    <string name="draft_texts">Расшифровка и проверенный текст</string>
+    <string name="draft_raw_text">Исходная расшифровка</string>
+    <string name="draft_verified_text">Проверенный текст</string>
+    <string name="draft_question">Вопрос: %1$s</string>
+    <string name="draft_answer">Ответ: %1$s</string>
+    <string name="draft_value_with_unit">%1$s %2$s</string>
+    <string name="draft_model_missing">Сначала выберите GGUF на экране «Проверить Qwen».</string>
+    <string name="draft_empty_text">Введите проверенный текст перед формированием.</string>
+</resources>

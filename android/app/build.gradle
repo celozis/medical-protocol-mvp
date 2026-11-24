@@ -1,4 +1,15 @@
-plugins { id 'com.android.application' }
+plugins {
+    id 'com.android.application'
+    id 'com.chaquo.python' version '17.2.0'
+}
+
+chaquopy {
+    defaultConfig {
+        version = '3.12'
+        extractPackages 'android_protocol'
+    }
+    sourceSets.main.srcDir layout.buildDirectory.dir('generated/protocol-python').get().asFile
+}
 
 android {
     namespace 'ru.medprotocol.probe'
@@ -7,8 +18,9 @@ android {
         applicationId 'ru.medprotocol.probe'
         minSdk 26
         targetSdk 35
-        versionCode 2
-        versionName '0.2-qwen'
+        versionCode 3
+        versionName '0.3-protocol'
+        testInstrumentationRunner 'ru.medprotocol.probe.DraftControlRunner'
         ndk { abiFilters 'arm64-v8a' }
     }
     compileOptions {
@@ -34,7 +46,8 @@ dependencies {
 def generatedQwen = layout.buildDirectory.dir('generated')
 def verifyQwen = tasks.register('verifyQwenArtifacts') {
     doLast {
-        ['qwen-assets/qwen/config.json', 'qwen-assets/qwen/response.gbnf',
+        ['qwen-assets/qwen/config.json', 'qwen-assets/qwen/response.gbnf', 'qwen-assets/qwen/indexed.gbnf',
+         'protocol-python/android_protocol/__init__.py', 'protocol-python/android_protocol/protocol-questionnaire.json',
          'qwen-jni/arm64-v8a/libmedprotocol_qwen.so'].each { name ->
             if (!generatedQwen.get().file(name).asFile.isFile()) {
                 throw new GradleException('Qwen artifacts are missing. Run scripts/build_android.ps1 from the repository.')

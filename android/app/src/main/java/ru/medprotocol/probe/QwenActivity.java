@@ -134,7 +134,7 @@ public final class QwenActivity extends Activity {
         worker.execute(() -> {
             try {
                 long start = SystemClock.elapsedRealtime();
-                JSONObject report = model.label(text, stage -> post(() -> status.setText(stage)));
+                JSONObject report = ModelExecution.run(() -> model.label(text, stage -> post(() -> status.setText(stage))));
                 report.put("total_ms", SystemClock.elapsedRealtime() - start);
                 File pending = new File(getFilesDir(), "qwen-last-result.json.part");
                 File saved = new File(getFilesDir(), "qwen-last-result.json");

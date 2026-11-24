@@ -79,6 +79,13 @@ NUMBER_WORDS = dict(zip(
     "сто двести триста четыреста пятьсот шестьсот семьсот восемьсот девятьсот".split(),
     (*range(20), *range(20, 100, 10), *range(100, 1000, 100)),
 ))
+_NUMBER_WORD = "(?:" + "|".join(NUMBER_WORDS) + ")"
+_PRESSURE_NUMBER = rf"(?:\d{{1,3}}|{_NUMBER_WORD}(?:\s+{_NUMBER_WORD}){{0,2}})"
+_EXPLICIT_PRESSURE = re.compile(
+    rf"(?:повторное\s+)?(?:артериальное\s+)?давление\s*:?\s+"
+    rf"{_PRESSURE_NUMBER}(?:\s*/\s*|\s+на\s+){_PRESSURE_NUMBER}[.!]?",
+    re.IGNORECASE,
+)
 
 
 def is_question(text):
@@ -151,6 +158,22 @@ def _source_quote(block, quote):
     return match[0] if match else ""
 
 
+def _include_pressure_conflicts(transcript, evidence):
+    """Учитывает другое явное измерение, если модель уже нашла одно из значений."""
+    field = BY_KEY["pressure"]
+    values = {normalize_value(field, row["answer"]) for row in evidence} - {""}
+    if not values:
+        return
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", transcript):
+        quote = sentence.strip()
+        if not _EXPLICIT_PRESSURE.fullmatch(quote):
+            continue
+        value = normalize_value(field, quote)
+        if value and value not in values:
+            evidence.append({"question": "", "answer": quote})
+            values.add(value)
+
+
 def make_draft(transcript, responses):
     fields = {field.key: {"value": "", "status": "missing", "evidence": []} for field in FIELDS}
     ignored, warnings, seen = [], [], set()
@@ -172,6 +195,7 @@ def make_draft(transcript, responses):
                 ignored.append(evidence)
             elif key in fields:
                 fields[key]["evidence"].append(evidence)
+    _include_pressure_conflicts(transcript, fields["pressure"]["evidence"])
     for field in FIELDS:
         item = fields[field.key]
         if not item["evidence"]:
