@@ -30,6 +30,12 @@ public final class DraftControlRunner extends Instrumentation {
             Context app = getTargetContext().getApplicationContext();
             File directory = app.getFilesDir();
             String mode = arguments.getString("mode", "full");
+            if ("checklist".equals(mode)) {
+                new ChecklistScreenChecks(this).run();
+                terminal.putString("stream", "\nChecklist screen checks passed.\n");
+                finish(Activity.RESULT_OK, terminal);
+                return;
+            }
             String fixture = name("fixture", "draft-control");
             String reportName = name("report", "draft-control-result");
             String asr = arguments.getString("asr");

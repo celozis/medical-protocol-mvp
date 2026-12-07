@@ -4,7 +4,6 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
-import android.media.*;
 import android.net.Uri;
 import android.os.Bundle;
 import android.view.View;
@@ -25,13 +24,13 @@ public final class MainActivity extends Activity {
     private LinearLayout review;
     private TextView status, sourceLabel, transcript, measurements, toolsStatus, sourceFormat, reviewWarning;
     private EditText checkedText;
-    private Button record, choose, run, save, qwen, draft, openSession, resumeText, modelChoice;
+    private Button record, choose, run, save, qwen, draft, openSession, resumeText, modelChoice, checklist;
     private ProgressBar spinner;
     private File source;
     private JSONObject result;
     private volatile boolean recording, busy;
     private boolean preloadForReview, resumed;
-    private AudioRecord microphone;
+    private MicrophoneRecording microphone;
 
     private void message(String value) {
         runOnUiThread(() -> {
@@ -58,6 +57,7 @@ public final class MainActivity extends Activity {
         review.setVisibility(result == null ? View.GONE : View.VISIBLE);
         qwen.setEnabled(idle);
         openSession.setEnabled(idle);
+        checklist.setEnabled(idle);
         draft.setEnabled(canReview);
         if (modelChoice != null) modelChoice.setEnabled(canReview);
         checkedText.setEnabled(canReview);
@@ -78,6 +78,8 @@ public final class MainActivity extends Activity {
         LinearLayout page = ui.page();
         ui.brand(page, getString(R.string.app_name));
         ui.heading(page, getString(R.string.inspection_title), 34, 24);
+        checklist = ui.button(page, getString(R.string.checklist_open), R.drawable.ui_clipboard, PRIMARY, 16);
+        checklist.setOnClickListener(v -> startActivity(new Intent(this, ChecklistActivity.class)));
         ui.text(page, getString(R.string.main_intro), 16, false, R.color.ui_muted, 4);
 
         LinearLayout audio = ui.card(page, 20);
@@ -316,34 +318,19 @@ public final class MainActivity extends Activity {
             message("Для записи нужно разрешение на микрофон."); return;
         }
         try {
-            int minimum = AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
-            if (minimum <= 0) throw new IOException("Микрофон не поддерживает 16 кГц.");
-            microphone = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, 16000,
-                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(minimum, 8192));
-            if (microphone.getState() != AudioRecord.STATE_INITIALIZED) throw new IOException("Не удалось открыть микрофон.");
-            microphone.startRecording(); recording = true; clearResult(); controls();
+            microphone = MicrophoneRecording.start(this);
+            recording = true; clearResult(); controls();
             sourceLabel.setText(getString(R.string.main_recording_timer, 0, 0));
             message("Идёт запись. Держите приложение открытым.");
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-            AudioRecord current = microphone;
+            MicrophoneRecording current = microphone;
             worker.execute(() -> {
-                short[] pcm = new short[WaveAudio.MAX_SAMPLES]; int count = 0;
                 try {
-                    while (recording && count < pcm.length) {
-                        int n = current.read(pcm, count, Math.min(1600, pcm.length - count));
-                        if (n < 0) { if (recording) throw new IOException("Ошибка микрофона " + n); else break; }
-                        int previousSecond = count / 16000;
-                        count += n;
-                        if (count / 16000 != previousSecond && recording) {
-                            int seconds = count / 16000;
-                            runOnUiThread(() -> {
-                                if (recording) sourceLabel.setText(getString(R.string.main_recording_timer,
-                                    seconds / 60, seconds % 60));
-                            });
-                        }
-                    }
-                    if (count < 320) throw new IOException("Запись слишком короткая.");
-                    File audio = new File(getFilesDir(), "recording.wav"); WaveAudio.write(audio, pcm, count);
+                    File audio = new File(getFilesDir(), "recording.wav");
+                    current.capture(audio, seconds -> runOnUiThread(() -> {
+                        if (recording) sourceLabel.setText(getString(R.string.main_recording_timer,
+                            seconds / 60, seconds % 60));
+                    }));
                     runOnUiThread(() -> { source = audio; sourceLabel.setText(R.string.main_microphone_audio); message(""); });
                 } catch (Throwable e) {
                     runOnUiThread(() -> sourceLabel.setText(source == null
@@ -351,18 +338,19 @@ public final class MainActivity extends Activity {
                     error(e);
                 }
                 finally {
-                    recording = false;
-                    try { current.stop(); } catch (Exception ignored) { }
-                    current.release(); microphone = null;
-                    runOnUiThread(this::done);
+                    runOnUiThread(() -> {
+                        recording = false;
+                        microphone = null;
+                        done();
+                    });
                 }
             });
         } catch (Throwable e) {
-            if (microphone != null) { microphone.release(); microphone = null; }
             recording = false; error(e);
         }
     }
     private void stopRecording() {
+        microphone.stop();
         recording = false; busy = true; controls(); message("Сохранение записи…");
     }
     @Override protected void onPause() {
@@ -375,6 +363,7 @@ public final class MainActivity extends Activity {
         super.onPause();
     }
     @Override protected void onDestroy() {
+        if (microphone != null) microphone.stop();
         recording = false; worker.shutdownNow(); super.onDestroy();
     }
 }

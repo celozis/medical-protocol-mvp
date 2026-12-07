@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 from setup_asr_models import install, digest_file
 from setup_android_candidates import model_artifact, model_catalog
-from setup_models import verify
+from setup_models import download, verify
 
 WHEEL_SHA256 = '5e7ceca454609819ea7833f61e2302e0c8f6ece4f8a78b66c5daba53cb51de4a'
 
@@ -47,7 +47,9 @@ def main():
             'punctuation': ['rupunct_small_int8.onnx', 'rupunct-tokenizer.json', 'rupunct-config.json']},
     }
     default = 'gigaam-e2e-ctc' if args.model_trial else android_catalog['asr_default']
-    selected = variants if args.benchmark else {default: variants[default]}
+    selected = variants if args.benchmark else {
+        name: variants[name] for name in (default, 'gigaam-e2e-ctc')
+    }
     base = runtime / 'models/gigaam-v3-onnx'
     sources = {name: base / name for name in ('v3_ctc.int8.onnx', 'v3_vocab.txt', 'LICENSE.txt')}
     for spec in android_catalog['asr_artifacts']:
@@ -58,9 +60,12 @@ def main():
         sources[name] = runtime / artifact.destination
         if any(name in (variant['model'], variant['vocab'], *variant.get('punctuation', []))
                for variant in selected.values()):
-            if not sources[name].is_file():
-                parser.error('Run python scripts/setup_android_candidates.py asr first')
-            verify(sources[name], artifact)
+            if name in (variants['gigaam-e2e-ctc']['model'], variants['gigaam-e2e-ctc']['vocab']):
+                download(artifact, runtime, direct=True)
+            else:
+                if not sources[name].is_file():
+                    parser.error('Run python scripts/setup_android_candidates.py asr first')
+                verify(sources[name], artifact)
     selected_files = {'LICENSE.txt'}
     for variant in selected.values():
         selected_files.update((variant['model'], variant['vocab'], *variant.get('punctuation', [])))

@@ -110,11 +110,13 @@ final class ScreenUi {
     }
 
     void scrollTo(View view) {
-        scroll.post(() -> {
+        ScrollView target = scroll;
+        target.post(() -> {
+            if (!view.isAttachedToWindow()) return;
             Rect bounds = new Rect();
             view.getDrawingRect(bounds);
-            scroll.offsetDescendantRectToMyCoords(view, bounds);
-            scroll.scrollTo(0, bounds.top - scroll.getPaddingTop() - dp(12));
+            target.offsetDescendantRectToMyCoords(view, bounds);
+            target.scrollTo(0, bounds.top - target.getPaddingTop() - dp(12));
         });
     }
 

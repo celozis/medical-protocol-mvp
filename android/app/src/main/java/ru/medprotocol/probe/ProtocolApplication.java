@@ -6,14 +6,19 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 
+import java.io.File;
+
 public final class ProtocolApplication extends Application implements Application.ActivityLifecycleCallbacks {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable clearModel = () -> DraftModelRuntime.clear(this);
     private int visibleActivities;
     private boolean hasStartedActivity;
+    ChecklistAudio checklistAudio = ChecklistAudio.local(this);
+    ChecklistStore checklistStore;
 
     @Override public void onCreate() {
         super.onCreate();
+        checklistStore = new ChecklistStore(new File(getFilesDir(), "current-preop-checklist.json"));
         if (TrialModels.enabled(this)) registerActivityLifecycleCallbacks(this);
     }
 

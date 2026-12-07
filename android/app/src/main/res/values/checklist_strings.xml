@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="checklist_open">Опрос по чек-листу</string>
+    <string name="checklist_title">Предоперационный опрос</string>
+    <string name="checklist_new">Начать новый осмотр</string>
+    <string name="checklist_resume">Продолжить осмотр</string>
+    <string name="checklist_replace_title">Текущий осмотр ещё не сохранён в JSON</string>
+    <string name="checklist_keep">Продолжить текущий</string>
+    <string name="checklist_save_new">Сохранить в JSON и начать новый</string>
+    <string name="checklist_delete">Удалить текущий осмотр</string>
+    <string name="checklist_delete_confirm">Удалить текущий осмотр и начать новый?</string>
+    <string name="checklist_delete_new">Удалить и начать новый</string>
+    <string name="checklist_restore_failed">Не удалось восстановить текущий осмотр.</string>
+    <string name="checklist_autosave_failed">Не удалось автоматически сохранить осмотр.</string>
+    <string name="checklist_position">Пункт %1$d из %2$d</string>
+    <string name="checklist_patient_question">Вопрос пациенту</string>
+    <string name="checklist_clinician_entry">Сведения вносит врач</string>
+    <string name="checklist_answer">Проверенный ответ</string>
+    <string name="checklist_answer_hint">Введите ответ</string>
+    <string name="checklist_record">Записать ответ</string>
+    <string name="checklist_clear">Очистить ответ</string>
+    <string name="checklist_next">Следующий вопрос</string>
+    <string name="checklist_previous">Предыдущий пункт</string>
+    <string name="checklist_finish">Завершить осмотр</string>
+    <string name="checklist_menu">К действиям с осмотром</string>
+    <string name="checklist_statuses">Список пунктов</string>
+    <string name="checklist_processing">Распознаём ответ. Подождите немного</string>
+    <string name="checklist_audio_failed">Не удалось получить текст. Повторите распознавание, введите ответ вручную или продолжите.</string>
+    <string name="checklist_recording_failed">Не удалось записать ответ. Введите его вручную или продолжите.</string>
+    <string name="checklist_mic_denied">Нет доступа к микрофону. Ответ можно ввести вручную.</string>
+    <string name="checklist_retry">Повторить распознавание</string>
+    <string name="checklist_manual">Ввести вручную</string>
+    <string name="checklist_continue_empty">Продолжить</string>
+    <string name="checklist_summary">Сводка осмотра</string>
+    <string name="checklist_completion">Заполнение · %1$s</string>
+    <string name="checklist_completion_hint">Открыть список пунктов со статусами</string>
+    <string name="checklist_no_applicable">—</string>
+    <string name="checklist_filled">Заполнено</string>
+    <string name="checklist_empty">Пусто</string>
+    <string name="checklist_not_applicable">Не применимо</string>
+</resources>

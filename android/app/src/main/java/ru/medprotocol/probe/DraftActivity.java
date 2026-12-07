@@ -60,6 +60,13 @@ public final class DraftActivity extends Activity {
         return new Intent(context, DraftActivity.class).putExtra(SCREEN_ID, initial.id).putExtra(INITIAL_MODEL, modelId);
     }
 
+    static Intent importedSession(Context context, JSONObject opened) throws IOException, JSONException {
+        DraftScreenState initial = new DraftScreenState(context, null);
+        initial.write(opened.getString("transcript"), opened.getString("text"),
+            opened.isNull("report") ? null : opened.getJSONObject("report"));
+        return new Intent(context, DraftActivity.class).putExtra(SCREEN_ID, initial.id);
+    }
+
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         String savedId = state == null ? getIntent().getStringExtra(SCREEN_ID) : state.getString(SCREEN_ID);
@@ -109,8 +116,11 @@ public final class DraftActivity extends Activity {
         try {
             if (savedId != null) {
                 showSession(recovery.read());
-                if (state == null) requestGeneration(getIntent().getStringExtra(INITIAL_MODEL));
-                else if (state.getBoolean("busy")) status.setText(R.string.draft_interrupted);
+                if (state == null && getIntent().hasExtra(INITIAL_MODEL)) {
+                    requestGeneration(getIntent().getStringExtra(INITIAL_MODEL));
+                } else if (state == null) {
+                    status.setText(R.string.session_opened);
+                } else if (state.getBoolean("busy")) status.setText(R.string.draft_interrupted);
             } else {
                 status.setText(R.string.session_choose);
                 if (state == null) selectFile(OPEN_SESSION);
@@ -445,11 +455,7 @@ public final class DraftActivity extends Activity {
     }
 
     private void selectFile(int request) {
-        boolean saving = request == SAVE_SESSION;
-        Intent intent = new Intent(saving ? Intent.ACTION_CREATE_DOCUMENT : Intent.ACTION_OPEN_DOCUMENT)
-            .setType("application/json").addCategory(Intent.CATEGORY_OPENABLE);
-        if (saving) intent.putExtra(Intent.EXTRA_TITLE, "inspection-session.json");
-        startActivityForResult(intent, request);
+        startActivityForResult(SessionFiles.picker(request == SAVE_SESSION ? "inspection-session.json" : null), request);
     }
 
     @Override protected void onActivityResult(int request, int code, Intent data) {
@@ -467,7 +473,23 @@ public final class DraftActivity extends Activity {
         ui.scrollTo(status);
         worker.execute(() -> {
             try {
-                JSONObject opened = SessionFiles.open(this, uri);
+                SessionFiles.Document file = SessionFiles.read(this, uri);
+                if (file.isChecklist()) {
+                    ChecklistSession opened = file.checklist(ChecklistCatalog.load(this));
+                    post(() -> {
+                        try {
+                            ((ProtocolApplication) getApplication()).checklistStore.save(opened);
+                            startActivity(ChecklistActivity.resumeIntent(this));
+                            if (transcript == null) finish();
+                            else status.setText(R.string.session_opened);
+                        } catch (IOException | JSONException error) {
+                            status.setText(R.string.session_open_failed);
+                        }
+                        setBusy(false);
+                    });
+                    return;
+                }
+                JSONObject opened = file.conversation(this);
                 post(() -> {
                     try {
                         showSession(opened);

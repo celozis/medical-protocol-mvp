@@ -22,8 +22,11 @@ $asr = Get-Content -Raw -LiteralPath $asrManifest | ConvertFrom-Json
 $expectedAsr = if ($ModelTrial) { 'gigaam-e2e-ctc' } else {
     (Get-Content -Raw -LiteralPath "$projectRoot\configs\android-models.json" | ConvertFrom-Json).asr_default
 }
+$variants = @($asr.variants.PSObject.Properties.Name)
+$expectedVariants = @($expectedAsr, 'gigaam-e2e-ctc')
+if ($Benchmark) { $expectedVariants = @('gigaam-ctc', 'gigaam-e2e-ctc', 'gigaam-ctc-rupunct') }
 if (!$asr.variants -or $asr.model_id -ne $expectedAsr -or
-        ($Benchmark -ne ($asr.variants.PSObject.Properties.Name.Count -gt 1))) {
+        (Compare-Object @($expectedVariants | Sort-Object -Unique) @($variants | Sort-Object -Unique))) {
     throw "ASR assets are for a different build. Run: $prepare"
 }
 & "$PSScriptRoot\build_android_qwen.ps1" -SdkPath $sdk -OptimizeForPoco:$OptimizeForPoco -Benchmark:$Benchmark -Lfm3:$Lfm3 -ModelTrial:$ModelTrial
