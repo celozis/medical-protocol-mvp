@@ -2,16 +2,31 @@ param(
     [string]$SdkPath = "$PSScriptRoot\..\tmp\android-tools\sdk",
     [string]$GradlePath = "$PSScriptRoot\..\tmp\android-tools\gradle-8.11.1\bin\gradle.bat",
     [switch]$Install,
-    [switch]$OptimizeForPoco
+    [switch]$OptimizeForPoco,
+    [switch]$Benchmark,
+    [switch]$Lfm3,
+    [switch]$ModelTrial
 )
 $ErrorActionPreference = 'Stop'
 $projectRoot = (Resolve-Path -LiteralPath "$PSScriptRoot\..").Path
 $sdk = (Resolve-Path -LiteralPath $SdkPath).Path
 $gradle = (Resolve-Path -LiteralPath $GradlePath).Path
-if (-not (Test-Path -LiteralPath "$projectRoot\android\app\src\main\assets\generated\manifest.json")) {
-    throw 'First run: python scripts/prepare_android_assets.py'
+$asrManifest = "$projectRoot\android\app\src\main\assets\generated\manifest.json"
+$prepare = 'python scripts/prepare_android_assets.py'
+if ($Benchmark) { $prepare += ' --benchmark' }
+if ($ModelTrial) { $prepare += ' --model-trial' }
+if ($Benchmark -and $ModelTrial) { throw 'Use -Benchmark or -ModelTrial' }
+if ($Lfm3 -and !$Benchmark -and !$ModelTrial) { throw '-Lfm3 requires -Benchmark or -ModelTrial' }
+if (-not (Test-Path -LiteralPath $asrManifest)) { throw "First run: $prepare" }
+$asr = Get-Content -Raw -LiteralPath $asrManifest | ConvertFrom-Json
+$expectedAsr = if ($ModelTrial) { 'gigaam-e2e-ctc' } else {
+    (Get-Content -Raw -LiteralPath "$projectRoot\configs\android-models.json" | ConvertFrom-Json).asr_default
 }
-& "$PSScriptRoot\build_android_qwen.ps1" -SdkPath $sdk -OptimizeForPoco:$OptimizeForPoco
+if (!$asr.variants -or $asr.model_id -ne $expectedAsr -or
+        ($Benchmark -ne ($asr.variants.PSObject.Properties.Name.Count -gt 1))) {
+    throw "ASR assets are for a different build. Run: $prepare"
+}
+& "$PSScriptRoot\build_android_qwen.ps1" -SdkPath $sdk -OptimizeForPoco:$OptimizeForPoco -Benchmark:$Benchmark -Lfm3:$Lfm3 -ModelTrial:$ModelTrial
 $env:ANDROID_HOME = $sdk
 $env:ANDROID_SDK_ROOT = $sdk
 $env:GRADLE_USER_HOME = "$projectRoot\tmp\android-tools\gradle-cache"
@@ -27,14 +42,20 @@ if (-not (Test-Path -LiteralPath $debugKey)) {
 }
 Push-Location -LiteralPath "$projectRoot\android"
 try {
-    & $gradle --console=plain :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
+    $tasks = @(':app:assembleDebug', ':app:testDebugUnitTest', ':app:lintDebug')
+    if ($Benchmark -or $ModelTrial) { $tasks += ':app:assembleDebugAndroidTest' }
+    $gradleFlags = @()
+    if ($ModelTrial) { $gradleFlags += '-PmodelTrial' }
+    & $gradle --console=plain @gradleFlags @tasks
     if ($LASTEXITCODE -ne 0) { throw 'Android build or lint failed' }
-    $apk = "$projectRoot\android\app\build\outputs\apk\debug\app-debug.apk"
+    $apkName = if ($ModelTrial) { 'app-model-trial-debug.apk' } else { 'app-debug.apk' }
+    $apk = "$projectRoot\android\app\build\outputs\apk\debug\$apkName"
     Write-Output "APK: $apk"
     if ($Install) {
         $adb = "$projectRoot\tmp\android-tools\platform-tools\adb.exe"
         & $adb install -r $apk
         if ($LASTEXITCODE -ne 0) { throw 'adb install failed; check authorization on the phone' }
-        & $adb shell am start -n ru.medprotocol.probe/.MainActivity
+        $package = if ($ModelTrial) { 'ru.medprotocol.probe.modeltrial' } else { 'ru.medprotocol.probe' }
+        & $adb shell am start -n "$package/ru.medprotocol.probe.MainActivity"
     }
 } finally { Pop-Location }

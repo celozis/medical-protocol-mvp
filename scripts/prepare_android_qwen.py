@@ -6,6 +6,7 @@ import shutil
 import sys
 
 from setup_model_3b import ARTIFACTS
+from setup_android_candidates import model_catalog
 from setup_models import LLAMA_VERSION
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -60,14 +61,36 @@ def prepare_protocol_python():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--llama-source', type=Path, required=True)
+    parser.add_argument('--llama-version', default=LLAMA_VERSION)
     parser.add_argument('--cpu-arch', required=True)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--benchmark', action='store_true')
+    mode.add_argument('--model-trial', action='store_true')
+    parser.add_argument('--lfm3', action='store_true')
     args = parser.parse_args()
+    if args.lfm3 and not (args.benchmark or args.model_trial):
+        parser.error('--lfm3 requires --benchmark or --model-trial')
+    if args.model_trial and not args.lfm3:
+        parser.error('--model-trial requires --lfm3')
     destination = ROOT / 'android/app/build/generated/qwen-assets/qwen'
     destination.mkdir(parents=True, exist_ok=True)
     weights = ARTIFACTS[0]
     schema = response_schema(ROW_PROPERTIES)
-    configuration = {'model': Path(weights.destination).name, 'size': weights.expected_size,
-                     'sha256': weights.expected_sha256, 'llama_version': LLAMA_VERSION, 'cpu_arch': args.cpu_arch,
+    catalog = model_catalog()
+    candidates = {entry['id']: entry for entry in catalog['llm_candidates']}
+    if args.lfm3:
+        lfm3 = catalog['lfm3_candidate']
+        candidates[lfm3['id']] = lfm3
+    candidates['qwen2.5-3b'] = {'file': Path(weights.destination).name, 'size': weights.expected_size,
+                                'sha256': weights.expected_sha256, 'template': 'gguf'}
+    default = catalog['lfm3_candidate']['id'] if args.model_trial else catalog['llm_default']
+    if args.benchmark:
+        models = candidates
+    else:
+        ids = (default, 'qwen2.5-3b') if args.model_trial else (default,)
+        models = {model_id: candidates[model_id] for model_id in ids}
+    configuration = {'default_model': default, 'models': models,
+                     'llama_version': args.llama_version, 'cpu_arch': args.cpu_arch,
                      'system_prompt': SYSTEM_PROMPT, 'schema': schema,
                      'field_ids': ROW_PROPERTIES['field']['enum']}
     (destination / 'config.json').write_text(json.dumps(configuration, ensure_ascii=False, indent=2), encoding='utf-8')

@@ -25,16 +25,38 @@ public final class ProtocolCore {
     }
 
     static JSONObject generateDraft(Context context, String text, Consumer<String> progress) throws Exception {
+        return generateDraft(context, text, null, null, progress);
+    }
+
+    static JSONObject generateDraft(Context context, String text, String modelId, String profile,
+                                    Consumer<String> progress) throws Exception {
+        if (text.trim().isEmpty()) throw new IOException(context.getString(R.string.draft_empty_text));
         long started = SystemClock.elapsedRealtime();
-        JSONObject outcome = ModelExecution.run(() -> generate(context, new QwenModel(context), text, progress));
+        boolean trial = TrialModels.enabled(context);
+        QwenModel model = new QwenModel(context, modelId == null ? TrialModels.selected(context) : modelId);
+        if (!model.isReady()) throw new IOException(context.getString(R.string.draft_model_missing));
+        String selectedProfile = trial && profile == null ? "quotes" : profile;
+        JSONObject outcome;
+        if (trial) {
+            outcome = DraftModelRuntime.use(model, progress, (session, timing) ->
+                DraftModelRuntime.timings(generate(context, model, session, text, selectedProfile,
+                    message -> progress.accept(model.displayName() + " · " + message)), model, timing));
+        } else {
+            outcome = ModelExecution.run(() -> {
+                try (QwenNative.Session session = model.open(progress)) {
+                    return generate(context, model, session, text, selectedProfile, progress);
+                }
+            });
+        }
         return outcome.put("draft_ms", SystemClock.elapsedRealtime() - started);
     }
 
-    private static JSONObject generate(Context context, QwenModel model, String text, Consumer<String> progress)
-            throws IOException, JSONException {
-        if (!model.isReady()) throw new IOException(context.getString(R.string.draft_model_missing));
-        Engine engine = new Engine(model, progress);
-        JSONObject outcome = new JSONObject(call(context, "generate", text, engine));
+    private static JSONObject generate(Context context, QwenModel model, QwenNative.Session session, String text,
+                                       String profile, Consumer<String> progress) throws IOException, JSONException {
+        Engine engine = new Engine(model, session, progress);
+        String response = profile == null ? call(context, "generate", text, engine)
+            : call(context, "generate", text, engine, profile);
+        JSONObject outcome = new JSONObject(response);
         if (outcome.has("error")) throw new IOException(outcome.getString("error"));
         return outcome.put("qwen_blocks", engine.timings);
     }
@@ -52,12 +74,14 @@ public final class ProtocolCore {
 
     public static final class Engine {
         private final QwenModel model;
+        private final QwenNative.Session session;
         private final Consumer<String> progress;
         private final JSONArray timings = new JSONArray();
         private String block = "";
 
-        Engine(QwenModel model, Consumer<String> progress) {
+        Engine(QwenModel model, QwenNative.Session session, Consumer<String> progress) {
             this.model = model;
+            this.session = session;
             this.progress = progress;
         }
 
@@ -67,7 +91,7 @@ public final class ProtocolCore {
         }
 
         public String complete(String prompt, String text, boolean indexed) throws IOException, JSONException {
-            QwenLabeler.Output result = model.completeBlock(prompt, text, indexed,
+            QwenLabeler.Output result = model.completeBlock(session, prompt, text, indexed,
                     stage -> progress.accept(block + "\n" + stage));
             timings.put(model.timings(result, indexed));
             return new JSONObject().put("finish_reason", result.finished() ? "stop" : "length")

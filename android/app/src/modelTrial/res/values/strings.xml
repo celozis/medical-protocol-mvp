@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Протокол Тест</string>
+    <string name="qwen_open">Модели</string>
+    <string name="qwen_title">Модели</string>
+    <string name="qwen_import">Импортировать GGUF</string>
+    <string name="draft_model_missing">Сначала импортируйте GGUF на экране «Модели».</string>
+</resources>

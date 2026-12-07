@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from audio_mvp.protocol_inference import build_protocol
+from audio_mvp.protocol_inference import COMPACT_INDEX_PROMPT, INDEX_PROMPT, SYSTEM_PROMPT, build_protocol
 from audio_mvp.model import AppError
 
 
@@ -44,6 +44,21 @@ class ProtocolGenerationTests(unittest.TestCase):
             {"question": "Ваш вес?", "answer": "Семьдесят восемь килограммов."}]})
         self.assertEqual(fields["allergies"]["status"], "unanswered")
 
+    def test_compact_prompt_keeps_sources_from_partially_punctuated_text(self):
+        text = "Здравствуйте. Что вас беспокоит кашляю вечером. Есть ли аллергия на лекарства?"
+
+        def complete(prompt, submitted_text, schema):
+            self.assertEqual(prompt, COMPACT_INDEX_PROMPT)
+            self.assertLess(len(prompt), len(INDEX_PROMPT))
+            self.assertEqual(submitted_text, "1 Здравствуйте.\n2 Что вас беспокоит\n"
+                             "3 кашляю вечером.\n4 Есть ли аллергия на лекарства?")
+            return "stop", '{"items":[{"field":"complaints","question":2,"answer":3},' \
+                           '{"field":"allergies","question":4,"answer":0}]}'
+
+        draft = build_protocol(text, complete, profile="compact")
+        self.assertEqual(draft["fields"]["complaints"]["value"], "кашляю вечером.")
+        self.assertEqual(draft["fields"]["allergies"]["status"], "unanswered")
+
     def test_incomplete_or_invalid_response_does_not_produce_a_draft(self):
         text = "Ваш вес? Семьдесят восемь килограммов."
         for finish, reply in [("length", '{"items":[]}'), ("stop", '{"items":['),
@@ -51,6 +66,31 @@ class ProtocolGenerationTests(unittest.TestCase):
             with self.subTest(finish=finish, reply=reply):
                 with self.assertRaises(AppError):
                     build_protocol(text, lambda *_: (finish, reply))
+
+    def test_quotes_profile_keeps_a_multisentence_answer_and_checks_the_source(self):
+        answer = "Не помню точно. По-моему, на учебный препарат."
+        question = "Есть ли у вас аллергия?"
+        text = f"{question} {answer} Какой у вас рост? Сто семьдесят сантиметров."
+
+        def complete(prompt, submitted_text, schema):
+            self.assertEqual(prompt, SYSTEM_PROMPT)
+            self.assertEqual(submitted_text, text)
+            properties = schema["properties"]["items"]["items"]["properties"]
+            self.assertEqual(properties["question"]["type"], "string")
+            self.assertEqual(properties["answer"]["type"], "string")
+            return "stop", json.dumps({"items": [
+                {"field": "allergies", "question": question, "answer": answer},
+                {"field": "height", "question": "Какой у вас рост?", "answer": "Сто восемьдесят сантиметров."},
+            ]})
+
+        fields = build_protocol(text, complete, profile="quotes")["fields"]
+        self.assertEqual(fields["allergies"]["evidence"], [{"question": question, "answer": answer}])
+        self.assertEqual(fields["height"]["value"], "")
+        self.assertEqual(fields["height"]["evidence"], [])
+
+    def test_quotes_profile_rejects_incomplete_generation(self):
+        with self.assertRaises(AppError):
+            build_protocol("Есть ли аллергия? Нет.", lambda *_: ("length", '{"items":[]}'), profile="quotes")
 
     def test_other_explicit_pressure_reading_is_not_lost_when_model_picks_one(self):
         first = "Давление сто двадцать на восемьдесят."

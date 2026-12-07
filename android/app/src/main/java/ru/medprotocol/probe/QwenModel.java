@@ -21,6 +21,7 @@ import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 
 final class QwenModel {
+    private final String id;
     private final File model;
     private final String sha256;
     private final long size;
@@ -29,13 +30,27 @@ final class QwenModel {
     private final String systemPrompt;
     private final String grammar;
     private final String indexedGrammar;
+    private final String reasoningSuffix;
     private final Set<String> fields = new HashSet<>();
 
     QwenModel(Context context) throws IOException, JSONException {
+        this(context, null);
+    }
+
+    QwenModel(Context context, String modelId) throws IOException, JSONException {
         JSONObject config = new JSONObject(readAsset(context, "qwen/config.json"));
-        model = new File(new File(context.getFilesDir(), "qwen"), config.getString("model"));
-        sha256 = config.getString("sha256");
-        size = config.getLong("size");
+        id = modelId == null ? config.getString("default_model") : modelId;
+        JSONObject entry = config.getJSONObject("models").optJSONObject(id);
+        if (entry == null) throw new IOException("Неизвестная модель: " + id);
+        model = new File(new File(context.getFilesDir(), "qwen"), entry.getString("file"));
+        sha256 = entry.getString("sha256");
+        size = entry.getLong("size");
+        reasoningSuffix = switch (entry.getString("template")) {
+            case "gguf" -> "";
+            case "qwen35-no-think" -> "<think>\n\n</think>\n\n";
+            case "lfm3-no-think" -> "<think></think>";
+            default -> throw new IOException("Неизвестный шаблон модели: " + id);
+        };
         llamaVersion = config.getString("llama_version");
         cpuArch = config.getString("cpu_arch");
         systemPrompt = config.getString("system_prompt");
@@ -46,6 +61,8 @@ final class QwenModel {
     }
 
     String filename() { return model.getName(); }
+    String id() { return id; }
+    String displayName() { return TrialModels.displayName(id); }
 
     boolean isReady() { return model.isFile() && model.length() == size; }
 
@@ -57,7 +74,7 @@ final class QwenModel {
         }
         File candidate = new File(directory, filename() + ".part");
         if (directory.getUsableSpace() + candidate.length() < size) {
-            throw new IOException("Недостаточно места для импорта Qwen. Освободите не менее 2,1 ГБ.");
+            throw new IOException("Недостаточно места для импорта " + filename() + ".");
         }
         MessageDigest digest;
         try {
@@ -91,30 +108,40 @@ final class QwenModel {
         }
     }
 
-    private QwenLabeler.Output complete(String prompt, String text, String constraint,
-                                       Consumer<String> progress) throws IOException {
-        if (!isReady()) throw new IOException("Сначала импортируйте модель Qwen.");
-        if (text.indexOf('\0') >= 0 || text.contains("<|im_start|>") || text.contains("<|im_end|>")
-                || text.contains("<|endoftext|>")) {
-            throw new IOException("Удалите из проверенного текста служебные метки Qwen.");
-        }
-        return QwenNative.run(model, prompt, text, constraint, progress);
+    QwenNative.Session open(Consumer<String> progress) throws IOException {
+        if (!isReady()) throw new IOException("Сначала импортируйте " + filename() + ".");
+        progress.accept("Загрузка " + displayName() + "…");
+        return QwenNative.open(model, reasoningSuffix);
     }
 
-    QwenLabeler.Output completeBlock(String prompt, String text, boolean indexed,
+    private QwenLabeler.Output complete(QwenNative.Session session, String prompt, String text, String constraint,
+                                       Consumer<String> progress) throws IOException {
+        if (text.indexOf('\0') >= 0 || text.contains("<|im_start|>") || text.contains("<|im_end|>")
+                || text.contains("<|endoftext|>")
+                || (!reasoningSuffix.isEmpty() && (text.contains("<think>") || text.contains("</think>")))) {
+            throw new IOException("Удалите из проверенного текста служебные метки Qwen.");
+        }
+        return session.run(prompt, text, constraint, progress);
+    }
+
+    QwenLabeler.Output completeBlock(QwenNative.Session session, String prompt, String text, boolean indexed,
                                      Consumer<String> progress) throws IOException {
-        return complete(prompt, text, indexed ? indexedGrammar : grammar, progress);
+        return complete(session, prompt, text, indexed ? indexedGrammar : grammar, progress);
     }
 
     JSONObject label(String text, Consumer<String> progress) throws IOException, JSONException {
-        QwenLabeler labeler = new QwenLabeler(systemPrompt, grammar, fields, this::complete);
+        QwenLabeler labeler = new QwenLabeler(systemPrompt, grammar, fields, (prompt, input, constraint, status) -> {
+            try (QwenNative.Session session = open(status)) {
+                return complete(session, prompt, input, constraint, status);
+            }
+        });
         QwenLabeler.Labeling labeling = labeler.label(text, progress);
         return timings(labeling.metrics(), false).put("format", "medical-protocol-qwen-probe")
             .put("finish_reason", "stop").put("text", text).put("markup", labeling.markup());
     }
 
     JSONObject timings(QwenLabeler.Output timing, boolean indexed) throws JSONException {
-        return new JSONObject().put("model", filename())
+        return new JSONObject().put("model", filename()).put("model_id", id)
             .put("model_sha256", sha256).put("llama_version", llamaVersion).put("backend", "CPU")
             .put("cpu_arch", cpuArch)
             .put("threads", QwenNative.THREADS).put("context_tokens", QwenNative.CONTEXT)

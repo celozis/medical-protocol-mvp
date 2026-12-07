@@ -6,16 +6,13 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.text.Editable;
-import android.text.InputType;
 import android.text.TextWatcher;
-import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
-import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -29,65 +26,70 @@ import java.nio.file.StandardCopyOption;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
+import static ru.medprotocol.probe.ScreenUi.Action.*;
+
 public final class QwenActivity extends Activity {
     static final String VERIFIED_TEXT = "verified_text";
     static final String RUN_CONTROL = "run_qwen_control";
+    static final String IMPORT_MODEL = "import_model";
     private static final int SELECT_GGUF = 30;
     private static final int MAX_TEXT_LENGTH = 2200;
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private ScreenUi ui;
     private QwenModel model;
-    private Button choose, example, run;
+    private Button choose, example, run, modelChoice;
     private EditText input;
-    private TextView status, resultLabel, result;
+    private TextView status, result;
+    private LinearLayout output;
     private ProgressBar spinner;
     private boolean busy;
+    private String pendingImport;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        LinearLayout content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(24), dp(16), dp(24), dp(32));
-        scroll.addView(content);
+        DraftModelRuntime.clear(this);
+        if (state != null) pendingImport = state.getString(IMPORT_MODEL);
+        ui = new ScreenUi(this);
+        LinearLayout page = ui.page();
+        ui.back(page, this::onBackPressed);
+        ui.heading(page, getString(R.string.qwen_title), 34, 12);
+        ui.text(page, getString(R.string.qwen_intro), 16, false, R.color.ui_muted, 4);
 
-        TextView title = label(content, R.string.qwen_title, 26);
-        if (android.os.Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
-        choose = button(content, R.string.qwen_import);
-        TextView inputLabel = label(content, R.string.qwen_input_label, 20);
-        input = new EditText(this);
+        LinearLayout modelCard = ui.card(page, 20);
+        ui.heading(modelCard, getString(R.string.qwen_model_title), 20, 0);
+        if (TrialModels.enabled(this)) {
+            modelChoice = ui.button(modelCard, TrialModels.choiceLabel(this), R.drawable.ui_tools, SECONDARY, 8);
+            modelChoice.setOnClickListener(view -> TrialModels.choose(this, id -> {
+                modelChoice.setText(TrialModels.choiceLabel(this));
+                showMarkup(null);
+                selectModel(id);
+            }));
+        }
+        status = ui.text(modelCard, "", 16, false, R.color.ui_muted, 4);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        choose = ui.button(modelCard, getString(R.string.qwen_import), R.drawable.ui_folder, SECONDARY, 12);
+        spinner = ui.progress(modelCard, true, 8);
+
+        LinearLayout editor = ui.card(page, 16);
+        TextView inputLabel = ui.heading(editor, getString(R.string.qwen_input_label), 20, 0);
+        input = ui.editor(4);
         input.setId(View.generateViewId());
         inputLabel.setLabelFor(input.getId());
-        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
-        input.setGravity(Gravity.TOP | Gravity.START);
-        input.setMinLines(4);
-        input.setTextSize(16);
+        input.setHint(R.string.main_review_edit_hint);
         String initial = state == null ? getIntent().getStringExtra(VERIFIED_TEXT) : state.getString(VERIFIED_TEXT);
         if (initial != null) input.setText(initial);
-        content.addView(input, new LinearLayout.LayoutParams(-1, -2));
-        example = button(content, R.string.qwen_example_button);
-        run = button(content, R.string.qwen_run);
-        spinner = new ProgressBar(this);
-        content.addView(spinner, new LinearLayout.LayoutParams(-2, -2));
-        status = label(content, 0, 16);
-        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        resultLabel = label(content, R.string.qwen_result, 20);
-        result = label(content, 0, 16);
+        ui.add(editor, input, 8);
+        example = ui.button(editor, getString(R.string.qwen_example_button), R.drawable.ui_edit, QUIET, 8);
+        run = ui.button(editor, getString(R.string.qwen_run), R.drawable.ui_arrow, PRIMARY, 12);
+        output = ui.card(page, 16);
+        ui.heading(output, getString(R.string.qwen_result), 20, 0);
+        result = ui.text(output, "", 15, false, R.color.ui_ink, 8);
         result.setTextIsSelectable(true);
         showMarkup(null);
-        setContentView(scroll);
 
-        try {
-            model = new QwenModel(this);
-            showModelState();
-        } catch (Exception error) {
-            failure(error);
-        }
-        choose.setOnClickListener(view -> {
-            Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
-            startActivityForResult(picker, SELECT_GGUF);
-        });
+        selectModel(TrialModels.selected(this));
+        choose.setOnClickListener(view -> chooseWeights());
         example.setOnClickListener(view -> input.setText(R.string.qwen_example));
         run.setOnClickListener(view -> runLabeling());
         input.addTextChangedListener(new TextWatcher() {
@@ -102,20 +104,48 @@ public final class QwenActivity extends Activity {
         if (state == null && getIntent().getBooleanExtra(RUN_CONTROL, false)) {
             input.setText(R.string.qwen_example);
             runLabeling();
+        } else if (state == null && getIntent().getBooleanExtra(IMPORT_MODEL, false)) {
+            chooseWeights();
         }
+    }
+
+    private void selectModel(String id) {
+        try {
+            model = new QwenModel(this, id);
+            showModelState();
+            controls();
+        } catch (Exception error) {
+            model = null;
+            failure(error);
+        }
+    }
+
+    private void chooseWeights() {
+        if (busy || model == null) return;
+        pendingImport = model.id();
+        Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+        startActivityForResult(picker, SELECT_GGUF);
     }
 
     @Override protected void onActivityResult(int request, int code, Intent data) {
         super.onActivityResult(request, code, data);
-        if (request != SELECT_GGUF || code != RESULT_OK || data == null || busy || model == null) return;
+        if (request != SELECT_GGUF) return;
+        String importId = pendingImport;
+        pendingImport = null;
+        if (code != RESULT_OK || data == null || busy || importId == null) return;
         Uri uri = data.getData();
         if (uri == null) return;
         setBusy(true);
         status.setText(R.string.qwen_check_weights);
         worker.execute(() -> {
             try (InputStream stream = getContentResolver().openInputStream(uri)) {
-                model.importWeights(stream, percent -> post(() -> status.setText(getString(R.string.qwen_check_progress, percent))));
-                post(() -> { showModelState(); setBusy(false); });
+                ModelExecution.run(() -> {
+                    DraftModelRuntime.discardIdle(this);
+                    new QwenModel(this, importId).importWeights(stream,
+                        percent -> post(() -> status.setText(getString(R.string.qwen_check_progress, percent))));
+                    return null;
+                });
+                post(() -> { selectModel(TrialModels.selected(this)); setBusy(false); });
             } catch (Exception error) {
                 post(() -> failure(error));
             }
@@ -131,10 +161,15 @@ public final class QwenActivity extends Activity {
         }
         setBusy(true);
         showMarkup(null);
+        status.setText(R.string.qwen_preparing);
+        ui.scrollTo(status);
         worker.execute(() -> {
             try {
                 long start = SystemClock.elapsedRealtime();
-                JSONObject report = ModelExecution.run(() -> model.label(text, stage -> post(() -> status.setText(stage))));
+                JSONObject report = ModelExecution.run(() -> {
+                    DraftModelRuntime.discardIdle(this);
+                    return model.label(text, stage -> post(() -> status.setText(stage)));
+                });
                 report.put("total_ms", SystemClock.elapsedRealtime() - start);
                 File pending = new File(getFilesDir(), "qwen-last-result.json.part");
                 File saved = new File(getFilesDir(), "qwen-last-result.json");
@@ -144,7 +179,12 @@ public final class QwenActivity extends Activity {
                 String timing = getString(R.string.qwen_timings, report.getLong("load_ms") / 1000.0,
                     report.getLong("first_token_after_load_ms") / 1000.0, report.getLong("generation_ms") / 1000.0,
                     report.getInt("output_tokens"));
-                post(() -> { showMarkup(markup); status.setText(timing); setBusy(false); });
+                post(() -> {
+                    showMarkup(markup);
+                    status.setText(timing);
+                    setBusy(false);
+                    ui.scrollTo(output);
+                });
             } catch (Exception | LinkageError error) {
                 post(() -> failure(error));
             }
@@ -162,12 +202,12 @@ public final class QwenActivity extends Activity {
 
     private void showMarkup(String markup) {
         result.setText(markup);
-        resultLabel.setVisibility(markup == null ? View.GONE : View.VISIBLE);
-        result.setVisibility(resultLabel.getVisibility());
+        output.setVisibility(markup == null ? View.GONE : View.VISIBLE);
     }
 
     private void controls() {
         choose.setEnabled(!busy && model != null);
+        if (modelChoice != null) modelChoice.setEnabled(!busy);
         run.setEnabled(!busy && model != null && model.isReady());
         input.setEnabled(!busy);
         example.setEnabled(!busy);
@@ -193,6 +233,7 @@ public final class QwenActivity extends Activity {
 
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putString(VERIFIED_TEXT, input.getText().toString());
+        state.putString(IMPORT_MODEL, pendingImport);
         super.onSaveInstanceState(state);
     }
 
@@ -201,25 +242,4 @@ public final class QwenActivity extends Activity {
         super.onDestroy();
     }
 
-    private int dp(int size) {
-        return Math.round(size * getResources().getDisplayMetrics().density);
-    }
-
-    private TextView label(LinearLayout content, int stringId, int size) {
-        TextView view = new TextView(this);
-        view.setTextSize(size);
-        view.setPadding(0, dp(8), 0, dp(8));
-        if (stringId != 0) view.setText(stringId);
-        content.addView(view);
-        return view;
-    }
-
-    private Button button(LinearLayout content, int label) {
-        Button view = new Button(this);
-        view.setText(label);
-        view.setAllCaps(false);
-        view.setMinHeight(dp(48));
-        content.addView(view, new LinearLayout.LayoutParams(-1, -2));
-        return view;
-    }
 }

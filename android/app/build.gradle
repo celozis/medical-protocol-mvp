@@ -3,6 +3,11 @@ plugins {
     id 'com.chaquo.python' version '17.2.0'
 }
 
+def modelTrial = providers.gradleProperty('modelTrial').isPresent()
+if (modelTrial) {
+    base.archivesName = 'app-model-trial'
+}
+
 chaquopy {
     defaultConfig {
         version = '3.12'
@@ -28,6 +33,13 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
     androidResources { noCompress += ['onnx'] }
+    if (modelTrial) {
+        buildTypes.debug {
+            applicationIdSuffix '.modeltrial'
+            versionNameSuffix '-model-trial'
+        }
+        sourceSets.debug.res.srcDir 'src/modelTrial/res'
+    }
     sourceSets.main {
         assets.srcDir layout.buildDirectory.dir('generated/qwen-assets')
         jniLibs.srcDir layout.buildDirectory.dir('generated/qwen-jni')

@@ -11,9 +11,9 @@ import java.security.MessageDigest;
 import java.util.*;
 import java.util.function.Consumer;
 
-/** CPU-only GigaAM v3 CTC, same pinned weights and greedy decoding as desktop. */
+/** CPU-only GigaAM v3 CTC with optional native or restored punctuation. */
 public final class GigaAm {
-    public static final String MODEL_HASH = "ceb61454e2e1a2dec5872cbac1de0fe0a4271d1148f6b26b5bda53ff30a12acd";
+    private static final String PREPROCESSOR = "gigaam_v3_conv.onnx";
 
     private static String sha256(File file) throws Exception {
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
@@ -26,49 +26,64 @@ public final class GigaAm {
         return result.toString();
     }
 
-    private static File modelDirectory(Context context, Consumer<String> progress) throws Exception {
-        File directory = new File(context.getFilesDir(), "models");
-        if (!directory.isDirectory() && !directory.mkdirs()) throw new IOException("Не удалось создать папку моделей");
-        JSONObject manifest;
+    private static JSONObject manifest(Context context) throws Exception {
         try (InputStream in = context.getAssets().open("generated/manifest.json")) {
             ByteArrayOutputStream data = new ByteArrayOutputStream();
             byte[] buffer = new byte[8192]; int n;
             while ((n = in.read(buffer)) != -1) data.write(buffer, 0, n);
-            manifest = new JSONObject(data.toString("UTF-8"));
+            return new JSONObject(data.toString("UTF-8"));
         }
-        JSONObject entries = manifest.getJSONObject("files");
-        if (!MODEL_HASH.equals(entries.getString("v3_ctc.int8.onnx"))) throw new IOException("Неожиданная модель");
-        Iterator<String> names = entries.keys();
-        while (names.hasNext()) {
-            String name = names.next();
+    }
+
+    private static void prepare(Context context, File directory, JSONObject entries, Consumer<String> progress,
+                                String... names) throws Exception {
+        if (!directory.isDirectory() && !directory.mkdirs()) throw new IOException("Не удалось создать папку моделей");
+        for (String name : names) {
             if (!new File(name).getName().equals(name)) throw new IOException("Недопустимое имя модели");
             File target = new File(directory, name);
             String expected = entries.getString(name);
             if (target.isFile() && sha256(target).equals(expected)) continue;
             progress.accept("Подготовка " + name + "…");
             File partial = new File(directory, name + ".part");
-            try (InputStream in = context.getAssets().open("generated/" + name);
-                 OutputStream out = new BufferedOutputStream(new FileOutputStream(partial))) {
-                byte[] buffer = new byte[1024 * 1024]; int n;
-                while ((n = in.read(buffer)) != -1) out.write(buffer, 0, n);
+            try {
+                try (InputStream in = context.getAssets().open("generated/" + name);
+                     OutputStream out = new BufferedOutputStream(new FileOutputStream(partial))) {
+                    byte[] buffer = new byte[1024 * 1024]; int n;
+                    while ((n = in.read(buffer)) != -1) out.write(buffer, 0, n);
+                }
+                if (!sha256(partial).equals(expected)) throw new IOException("Контрольная сумма не совпала: " + name);
+                Files.move(partial.toPath(), target.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            } finally {
+                Files.deleteIfExists(partial.toPath());
             }
-            if (!sha256(partial).equals(expected)) throw new IOException("Контрольная сумма не совпала: " + name);
-            Files.move(partial.toPath(), target.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
         }
-        return directory;
     }
 
     public static JSONObject recognize(Context context, File audio, Consumer<String> progress) throws Exception {
+        return recognize(context, audio, null, progress);
+    }
+
+    static JSONObject recognize(Context context, File audio, String variant, Consumer<String> progress) throws Exception {
         long totalStart = SystemClock.elapsedRealtime();
         float[] waveform = WaveAudio.read(audio);
-        File directory = modelDirectory(context, progress);
+        JSONObject manifest = manifest(context);
+        String id = variant == null ? manifest.getString("model_id") : variant;
+        JSONObject modelEntry = manifest.getJSONObject("variants").optJSONObject(id);
+        if (modelEntry == null) throw new IOException("Вариант распознавания недоступен: " + id);
+        String modelFile = modelEntry.getString("model");
+        String vocabFile = modelEntry.getString("vocab");
+        JSONObject entries = manifest.getJSONObject("files");
+        File directory = new File(context.getFilesDir(), "models");
+        prepare(context, directory, entries, progress, modelFile, vocabFile, PREPROCESSOR);
         Map<Integer, String> vocab = new HashMap<>(); int blank = -1;
-        for (String line : Files.readAllLines(new File(directory, "v3_vocab.txt").toPath(), StandardCharsets.UTF_8)) {
+        for (String line : Files.readAllLines(new File(directory, vocabFile).toPath(), StandardCharsets.UTF_8)) {
             int separator = line.lastIndexOf(' ');
             if (separator < 1) throw new IOException("Некорректный словарь");
             String token = line.substring(0, separator);
-            int id = Integer.parseInt(line.substring(separator + 1)); vocab.put(id, token);
-            if (token.equals("<blk>")) blank = id;
+            int tokenId = Integer.parseInt(line.substring(separator + 1));
+            vocab.put(tokenId, token);
+            if (token.equals("<blk>")) blank = tokenId;
         }
         if (blank < 0) throw new IOException("Нет blank-токена");
         progress.accept("Загрузка GigaAM · CPU · 4 потока…");
@@ -80,8 +95,8 @@ public final class GigaAm {
         long loadMs;
         try (OrtSession.SessionOptions options = new OrtSession.SessionOptions()) {
             options.setIntraOpNumThreads(4); options.setInterOpNumThreads(1);
-            try (OrtSession preprocessing = environment.createSession(new File(directory, "gigaam_v3_conv.onnx").toString(), options);
-                 OrtSession model = environment.createSession(new File(directory, "v3_ctc.int8.onnx").toString(), options)) {
+            try (OrtSession preprocessing = environment.createSession(new File(directory, PREPROCESSOR).toString(), options);
+                 OrtSession model = environment.createSession(new File(directory, modelFile).toString(), options)) {
                 loadMs = SystemClock.elapsedRealtime() - loadStart;
                 for (int start = 0; start < waveform.length;) {
                     if (Thread.currentThread().isInterrupted()) throw new InterruptedException("Операция остановлена");
@@ -109,11 +124,35 @@ public final class GigaAm {
                 }
             }
         }
+        String transcript = text.toString();
+        String checkedText = transcript;
+        String punctuationStatus = modelEntry.has("punctuation") ? "skipped" : "none";
+        String punctuationError = null;
+        double punctuationSeconds = 0;
+        if (modelEntry.has("punctuation") && !transcript.isEmpty()) {
+            long punctuationStart = SystemClock.elapsedRealtime();
+            try {
+                progress.accept("Расстановка знаков препинания…");
+                org.json.JSONArray files = modelEntry.getJSONArray("punctuation");
+                prepare(context, directory, entries, progress, files.getString(0), files.getString(1), files.getString(2));
+                checkedText = RuPunct.restore(directory, transcript, environment);
+                punctuationStatus = "ok";
+            } catch (InterruptedException error) {
+                throw error;
+            } catch (Exception error) {
+                punctuationStatus = "error";
+                punctuationError = error.getClass().getSimpleName();
+            }
+            punctuationSeconds = (SystemClock.elapsedRealtime() - punctuationStart) / 1000.;
+        }
         double duration = waveform.length / 16000.;
         return new JSONObject().put("format", "medical-protocol-android-probe").put("version", 1)
-            .put("transcript", text.toString()).put("text", text.toString()).put("segments", segments)
-            .put("source", audio.getName()).put("model_id", "gigaam-ctc").put("model_sha256", MODEL_HASH)
-            .put("model_revision", "322c3b29492673eb7d0b434bfa9dfb8653e34d02")
+            .put("transcript", transcript).put("text", checkedText).put("segments", segments)
+            .put("source", audio.getName()).put("model_id", id).put("model_sha256", entries.getString(modelFile))
+            .put("model_revision", manifest.getString("revision"))
+            .put("punctuation_status", punctuationStatus).put("punctuation_seconds", punctuationSeconds)
+            .put("punctuation_error", punctuationError)
+            .put("punctuation_sha256", modelEntry.has("punctuation") ? entries.getString("rupunct_small_int8.onnx") : null)
             .put("runtime", "onnxruntime-android 1.23.2").put("backend", "CPU").put("threads", 4)
             .put("preprocessor", "onnx-asr 0.12.0 gigaam_v3_conv.onnx")
             .put("device", android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL)

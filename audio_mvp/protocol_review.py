@@ -110,7 +110,7 @@ def _normalize(text):
     return text.lower().replace("ё", "е")
 
 
-def split_unpunctuated_questions(text, questionnaire=QUESTIONNAIRE):
+def split_unpunctuated_questions(text, questionnaire=QUESTIONNAIRE, *, keep_punctuation=False):
     """Выделяет дословные границы известных вопросительных конструкций."""
     _, rules = _read_questionnaire(questionnaire)
     spans = sorted(
@@ -124,6 +124,8 @@ def split_unpunctuated_questions(text, questionnaire=QUESTIONNAIRE):
             continue
         if prefix := text[offset:start].strip():
             lines.append(prefix)
+        while keep_punctuation and end < len(text) and text[end] in ".,;:!?…":
+            end += 1
         lines.append(text[start:end])
         offset = end
     if tail := text[offset:].strip():

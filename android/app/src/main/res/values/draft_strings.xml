@@ -16,7 +16,6 @@
     <string name="draft_review">Что уточнить · %1$d</string>
     <string name="draft_fields">Поля протокола</string>
     <string name="draft_review_conflicts">Спорные или неподтверждённые сведения</string>
-    <string name="draft_review_item">%1$s — %2$s</string>
     <string name="draft_hide_panel">Свернуть · %1$s</string>
     <string name="draft_texts">Расшифровка и проверенный текст</string>
     <string name="draft_raw_text">Исходная расшифровка</string>

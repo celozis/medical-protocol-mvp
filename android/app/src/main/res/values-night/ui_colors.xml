@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ui_canvas">#0F1724</color>
+    <color name="ui_surface">#182335</color>
+    <color name="ui_soft">#223149</color>
+    <color name="ui_border">#34445B</color>
+    <color name="ui_outline">#859AB4</color>
+    <color name="ui_ink">#EDF3FC</color>
+    <color name="ui_muted">#BAC9DD</color>
+    <color name="ui_primary">#B8D4FA</color>
+    <color name="ui_on_primary">#102744</color>
+    <color name="ui_focus">#8DCBFF</color>
+    <color name="ui_positive">#A2E5C5</color>
+    <color name="ui_positive_surface">#183D34</color>
+    <color name="ui_warning">#FFE0A3</color>
+    <color name="ui_warning_surface">#41321D</color>
+    <color name="ui_danger">#FFB4BF</color>
+    <color name="ui_on_danger">#54121F</color>
+    <color name="ui_scrim">#B3000610</color>
+</resources>

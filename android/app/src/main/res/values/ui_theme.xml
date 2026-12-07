@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="InspectionBase" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+    <style name="InspectionTheme" parent="InspectionBase">
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:windowBackground">@color/ui_canvas</item>
+        <item name="android:statusBarColor">@color/ui_canvas</item>
+        <item name="android:navigationBarColor">@color/ui_canvas</item>
+        <item name="android:colorAccent">@color/ui_focus</item>
+        <item name="android:textColorPrimary">@color/ui_ink</item>
+        <item name="android:textColorSecondary">@color/ui_muted</item>
+        <item name="android:windowSoftInputMode">adjustResize</item>
+    </style>
+</resources>
