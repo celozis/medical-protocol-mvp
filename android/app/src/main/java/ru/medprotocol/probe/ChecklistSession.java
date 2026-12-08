@@ -6,13 +6,20 @@ import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 final class ChecklistSession {
     static final String FORMAT = "medical-protocol-android-checklist";
-    private static final int VERSION = 1;
+    private static final int VERSION = 2;
+
+    record Progress(int filled, int total) {
+        Progress plus(Progress other) { return new Progress(filled + other.filled, total + other.total); }
+        int percent() { return total == 0 ? -1 : (100 * filled + total / 2) / total; }
+    }
 
     record Answer(String text, List<String> transcripts, boolean notApplicable) {
         private static final Answer EMPTY = new Answer("", Collections.emptyList(), false);
@@ -28,10 +35,7 @@ final class ChecklistSession {
                 Collections.unmodifiableList(originals), notApplicable);
         }
 
-        int status() {
-            if (notApplicable) return R.string.checklist_not_applicable;
-            return blank(text) ? R.string.checklist_empty : R.string.checklist_filled;
-        }
+        boolean hasData() { return notApplicable || !blank(text) || !transcripts.isEmpty(); }
     }
 
     final ChecklistCatalog catalog;
@@ -39,27 +43,30 @@ final class ChecklistSession {
     final boolean summary;
     final boolean exported;
     private final Map<String, Answer> answers;
+    private final Map<String, Boolean> decisions;
 
     private ChecklistSession(ChecklistCatalog catalog, String itemId, boolean summary, boolean exported,
-                             Map<String, Answer> answers) {
+                             Map<String, Answer> answers, Map<String, Boolean> decisions) {
         this.catalog = catalog;
         this.itemId = itemId;
         this.summary = summary;
         this.exported = exported;
         this.answers = answers;
+        this.decisions = decisions;
     }
 
     static ChecklistSession start(ChecklistCatalog catalog) {
-        return new ChecklistSession(catalog, catalog.items.get(0).id(), false, false, Collections.emptyMap());
+        return new ChecklistSession(catalog, catalog.items.get(0).id(), false, false,
+            Collections.emptyMap(), Collections.emptyMap());
     }
 
     ChecklistSession at(String id, boolean showSummary) {
         if (itemId.equals(id) && summary == showSummary) return this;
-        return new ChecklistSession(catalog, id, showSummary, false, answers);
+        return new ChecklistSession(catalog, id, showSummary, false, answers, decisions);
     }
 
     ChecklistSession markExported() {
-        return new ChecklistSession(catalog, itemId, summary, true, answers);
+        return new ChecklistSession(catalog, itemId, summary, true, answers, decisions);
     }
 
     Answer answer(String id) { return answers.getOrDefault(id, Answer.EMPTY); }
@@ -68,19 +75,60 @@ final class ChecklistSession {
         if (answer.equals(answer(id))) return this;
         Map<String, Answer> updated = new LinkedHashMap<>(answers);
         updated.put(id, answer);
-        return new ChecklistSession(catalog, itemId, summary, false, updated);
+        return new ChecklistSession(catalog, itemId, summary, false, updated, decisions);
+    }
+
+    Boolean decision(ChecklistCatalog.Gate gate) { return gate == null ? null : decisions.get(gate.id()); }
+
+    ChecklistSession withDecision(ChecklistCatalog.Gate gate, Boolean value) {
+        if (Objects.equals(decision(gate), value)) return this;
+        Map<String, Boolean> updated = new LinkedHashMap<>(decisions);
+        if (value == null) updated.remove(gate.id());
+        else updated.put(gate.id(), value);
+        return new ChecklistSession(catalog, itemId, summary, false, answers, updated);
+    }
+
+    boolean hasData(List<ChecklistCatalog.Item> items) {
+        for (ChecklistCatalog.Item item : items) if (answer(item.id()).hasData()) return true;
+        return false;
+    }
+
+    boolean hasData(ChecklistCatalog.Section section) {
+        if (hasData(section.items())) return true;
+        for (ChecklistCatalog.Group group : section.groups()) if (decision(group.gate()) != null) return true;
+        return false;
+    }
+
+    Progress progress(ChecklistCatalog.Section section) {
+        if (Boolean.FALSE.equals(decision(section.gate()))) return negative(section.gate());
+        Progress result = new Progress(0, 0);
+        for (ChecklistCatalog.Group group : section.groups()) result = result.plus(progress(group));
+        return result;
+    }
+
+    Progress progress(ChecklistCatalog.Group group) {
+        Boolean value = decision(group.gate());
+        if (Boolean.FALSE.equals(value)) return negative(group.gate());
+        if (group.binary() && Boolean.TRUE.equals(value)) return new Progress(1, 1);
+        int total = 0;
+        int filled = 0;
+        for (ChecklistCatalog.Item item : group.items()) {
+            Answer entry = answer(item.id());
+            if (entry.notApplicable()) continue;
+            total++;
+            if (!blank(entry.text())) filled++;
+        }
+        return new Progress(filled, total);
     }
 
     int completion() {
-        int available = 0;
-        int filled = 0;
-        for (ChecklistCatalog.Item item : catalog.items) {
-            Answer answer = answer(item.id());
-            if (answer.notApplicable()) continue;
-            available++;
-            if (!blank(answer.text())) filled++;
-        }
-        return available == 0 ? -1 : (100 * filled + available / 2) / available;
+        Progress result = new Progress(0, 0);
+        for (ChecklistCatalog.Section section : catalog.sections) result = result.plus(progress(section));
+        return result.percent();
+    }
+
+    private static Progress negative(ChecklistCatalog.Gate gate) {
+        return new Progress(gate.missingOnNo() ? 0 : 1, 1);
     }
 
     static boolean blank(String text) {
@@ -99,21 +147,24 @@ final class ChecklistSession {
                 .put("transcripts", new JSONArray(answer.transcripts())).put("not_applicable", answer.notApplicable()));
         }
         return new JSONObject().put("format", FORMAT).put("version", VERSION).put("items", items)
+            .put("decisions", new JSONObject(decisions))
             .put("resume", new JSONObject().put("item", itemId).put("summary", summary));
     }
 
     static ChecklistSession decode(ChecklistCatalog catalog, JSONObject source, boolean exported) throws JSONException {
-        if (!FORMAT.equals(source.get("format")) || !Integer.valueOf(VERSION).equals(source.get("version"))) {
+        Object version = source.get("version");
+        if (!FORMAT.equals(source.get("format"))
+                || !(Integer.valueOf(VERSION).equals(version) || Integer.valueOf(1).equals(version))) {
             throw new JSONException("Unsupported checklist format");
         }
         JSONObject resume = source.getJSONObject("resume");
-        if (!(resume.get("item") instanceof String itemId) || catalog.indexOf(itemId) < 0
+        if (!(resume.get("item") instanceof String itemId) || catalog.item(itemId) == null
                 || !(resume.get("summary") instanceof Boolean summary)) throw new JSONException("Invalid resume point");
         JSONArray items = source.getJSONArray("items");
         Map<String, Answer> answers = new LinkedHashMap<>();
         for (int i = 0; i < items.length(); i++) {
             JSONObject item = items.getJSONObject(i);
-            if (!(item.get("id") instanceof String id) || catalog.indexOf(id) < 0 || answers.containsKey(id)
+            if (!(item.get("id") instanceof String id) || catalog.item(id) == null || answers.containsKey(id)
                     || !(item.get("text") instanceof String text)
                     || !(item.get("not_applicable") instanceof Boolean notApplicable)) {
                 throw new JSONException("Invalid checklist item");
@@ -129,6 +180,17 @@ final class ChecklistSession {
             answers.put(id, new Answer(text, Collections.unmodifiableList(transcripts), notApplicable));
         }
         if (answers.size() != catalog.items.size()) throw new JSONException("Incomplete checklist items");
-        return new ChecklistSession(catalog, itemId, summary, exported, answers);
+        Map<String, Boolean> decisions = new LinkedHashMap<>();
+        if (Integer.valueOf(VERSION).equals(version)) {
+            JSONObject stored = source.getJSONObject("decisions");
+            for (Iterator<String> keys = stored.keys(); keys.hasNext();) {
+                String key = keys.next();
+                if (!catalog.hasGate(key) || !(stored.get(key) instanceof Boolean value)) {
+                    throw new JSONException("Invalid checklist decision");
+                }
+                decisions.put(key, value);
+            }
+        }
+        return new ChecklistSession(catalog, itemId, summary, exported, answers, decisions);
     }
 }

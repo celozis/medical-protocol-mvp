@@ -17,9 +17,10 @@ import android.view.View;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
-import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
@@ -32,6 +33,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.BooleanSupplier;
 
 import static ru.medprotocol.probe.ScreenUi.Action.*;
 
@@ -44,7 +46,10 @@ public final class ChecklistActivity extends Activity implements ChecklistCaptur
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable autosave = this::flushEdits;
     private final List<View> fileControls = new ArrayList<>();
-    private final Map<String, Button> statusRows = new LinkedHashMap<>();
+    private final Map<Integer, Button> statusRows = new LinkedHashMap<>();
+    private final Map<String, FieldViews> fields = new LinkedHashMap<>();
+    private final List<RadioButton> gateControls = new ArrayList<>();
+    private record FieldViews(EditText input, Button record, TextView notApplicable) {}
     private ScreenUi ui;
     private ChecklistCatalog catalog;
     private ChecklistStore store;
@@ -54,9 +59,10 @@ public final class ChecklistActivity extends Activity implements ChecklistCaptur
     private boolean showingSession, openedFromSummary, fileBusy, editsPending, autosaveFailed, updatingEditor;
     private Runnable pendingMove;
     private TextView message;
-    private EditText editor;
-    private Button record, completion, retry;
+    private String recordingField;
+    private Button completion, retry;
     private LinearLayout recovery;
+    private TextView captureLabel;
     private int notice, seconds;
 
     static Intent resumeIntent(Context context) {
@@ -85,14 +91,17 @@ public final class ChecklistActivity extends Activity implements ChecklistCaptur
 
     private void render() {
         fileControls.clear();
-        editor = null;
-        record = completion = retry = null;
+        fields.clear();
+        gateControls.clear();
+        completion = retry = null;
+        captureLabel = null;
         recovery = null;
-        LinearLayout page = ui.page();
-        ui.back(page, this::onBackPressed);
+        LinearLayout footer = showingSession && !session.summary ? ui.column() : null;
+        LinearLayout page = ui.page(footer);
+        if (footer == null) ui.back(page, this::onBackPressed);
         if (!showingSession) showMenu(page);
         else if (session.summary) showSummary(page);
-        else showItem(page);
+        else showBlock(page, footer);
         refresh();
     }
 
@@ -108,46 +117,38 @@ public final class ChecklistActivity extends Activity implements ChecklistCaptur
         action(page, R.string.session_open, R.drawable.ui_folder, SECONDARY, 8, () -> pick(OPEN));
     }
 
-    private void showItem(LinearLayout page) {
-        String id = session.itemId;
-        int index = catalog.indexOf(id);
-        ChecklistCatalog.Item item = catalog.items.get(index);
-        ui.text(page, getString(R.string.checklist_position, index + 1, catalog.items.size()),
-            14, true, R.color.ui_primary, 10);
-        LinearLayout card = ui.card(page, 8);
-        ui.heading(card, item.title(), 25, 0);
-        ui.text(card, getString(item.question() ? R.string.checklist_patient_question : R.string.checklist_clinician_entry),
-            14, true, R.color.ui_muted, 8);
-        ui.text(card, item.prompt(), 16, false, R.color.ui_ink, 4);
-        if (!item.hint().isEmpty()) ui.text(card, item.hint(), 14, false, R.color.ui_muted, 8);
-        TextView label = ui.heading(card, getString(R.string.checklist_answer), 16, 16);
-        editor = answerEditor(card, id, label);
-        addMessage(card);
-        record = action(card, R.string.checklist_record, R.drawable.ui_microphone, SECONDARY, 8, this::record);
+    private void showBlock(LinearLayout page, LinearLayout footer) {
+        int index = catalog.sectionIndex(session.itemId);
+        ChecklistCatalog.Section section = catalog.sections.get(index);
+        LinearLayout toolbar = buttonRow(page, 0);
+        rowAction(toolbar, R.string.ui_back, QUIET, this::onBackPressed);
+        rowAction(toolbar, R.string.checklist_statuses, QUIET, this::showStatuses);
+        ui.text(page, getString(R.string.checklist_position, index + 1, catalog.sections.size()),
+            14, true, R.color.ui_primary, 12);
+        ui.heading(page, section.shortTitle(), 28, 4);
+        renderSection(ui.card(page, 12), section, true);
+        LinearLayout actions = ui.column();
+        ui.disclosure(page, getString(R.string.checklist_actions), getString(R.string.checklist_hide_actions),
+            actions, 12);
+        sessionActions(actions);
+
+        footer.setPadding(ui.dp(20), 0, ui.dp(20), ui.dp(8));
+        captureLabel = ui.text(footer, "", 14, true, R.color.ui_ink, 4);
+        addMessage(footer);
         recovery = ui.column();
-        ui.add(card, recovery, 0);
-        retry = action(recovery, R.string.checklist_retry, R.drawable.ui_microphone, PRIMARY, 8, this::retryCapture);
-        action(recovery, R.string.checklist_manual, R.drawable.ui_edit, SECONDARY, 8, this::manualAfterFailure);
-        action(recovery, R.string.checklist_continue_empty, R.drawable.ui_arrow, QUIET, 8, this::continueAfterFailure);
-        action(card, R.string.checklist_clear, 0, QUIET, 8, () -> editor.setText(""));
-        applicability(card, id);
-        if (index + 1 < catalog.items.size()) {
-            action(page, R.string.checklist_next, R.drawable.ui_arrow, PRIMARY, 12,
-                () -> openItem(catalog.items.get(index + 1).id()));
-        }
-        action(page, R.string.checklist_finish, R.drawable.ui_clipboard, SECONDARY, 8,
-            () -> move(() -> navigate(session.itemId, true)));
-        if (index > 0) {
-            action(page, R.string.checklist_previous, R.drawable.ui_back, QUIET, 8,
-                () -> openItem(catalog.items.get(index - 1).id()));
-        }
-        action(page, R.string.checklist_statuses, R.drawable.ui_clipboard, QUIET, 8, this::showStatuses);
-        if (openedFromSummary) {
-            action(page, R.string.checklist_summary, R.drawable.ui_back, QUIET, 8,
-                () -> move(() -> navigate(session.itemId, true)));
-        }
-        sessionActions(page);
+        ui.add(footer, recovery, 0);
+        retry = action(recovery, R.string.checklist_retry, R.drawable.ui_microphone, PRIMARY, 4, this::retryCapture);
+        LinearLayout alternatives = buttonRow(recovery, 4);
+        rowAction(alternatives, R.string.checklist_manual, QUIET, this::manualAfterFailure);
+        rowAction(alternatives, R.string.checklist_continue_empty, SECONDARY, this::continueAfterFailure);
+        LinearLayout navigation = buttonRow(footer, 8);
+        if (index + 1 < catalog.sections.size()) {
+            rowAction(navigation, R.string.checklist_review, SECONDARY, this::finishExam);
+            rowAction(navigation, R.string.checklist_next, PRIMARY, () -> openBlock(index + 1));
+        } else rowAction(navigation, R.string.checklist_finish, PRIMARY, this::finishExam);
     }
+
+    private void finishExam() { move(() -> navigate(session.itemId, true)); }
 
     private void retryCapture() {
         if (capture.state() == ChecklistCapture.State.FAILED && capture.canRetry()) capture.retry();
@@ -157,23 +158,98 @@ public final class ChecklistActivity extends Activity implements ChecklistCaptur
         ui.heading(page, getString(R.string.checklist_summary), 32, 12);
         addMessage(page);
         completion = action(page, R.string.checklist_completion, R.drawable.ui_clipboard, PRIMARY, 12, this::showStatuses);
-        ui.text(page, getString(R.string.checklist_completion_hint), 14, false, R.color.ui_muted, 4);
         sessionActions(page);
         for (ChecklistCatalog.Section section : catalog.sections) {
-            LinearLayout card = ui.card(page, 16);
-            ui.heading(card, section.title(), 22, 0);
-            for (ChecklistCatalog.Item item : section.items()) {
-                TextView label = ui.heading(card, item.title(), 16, 16);
-                if (item.question()) ui.text(card, item.prompt(), 16, false, R.color.ui_ink, 4);
-                if (!item.hint().isEmpty()) ui.text(card, item.hint(), 14, false, R.color.ui_muted, 4);
-                answerEditor(card, item.id(), label);
-                applicability(card, item.id());
-            }
+            LinearLayout panel = ui.column();
+            ui.disclosure(page, section.title(), getString(R.string.checklist_hide_group, section.title()), panel, 8);
+            renderSection(ui.card(panel, 8), section, false);
         }
     }
 
+    private void renderSection(LinearLayout card, ChecklistCatalog.Section section, boolean recordingAllowed) {
+        LinearLayout content = card;
+        if (section.gate() != null) {
+            content = ui.column();
+            renderGate(card, section.gate(), () -> session.hasData(section), false, content);
+        }
+        for (ChecklistCatalog.Group group : section.groups()) {
+            LinearLayout body = content;
+            if (group.collapsed()) {
+                body = ui.column();
+                ui.disclosure(content, getString(R.string.checklist_open_group, group.title()),
+                    getString(R.string.checklist_hide_group, group.title()), body, 10, session.hasData(group.items()));
+            } else if (!group.title().isEmpty()) ui.heading(content, group.title(), 19, 12);
+            if (group.gate() != null) {
+                LinearLayout details = ui.column();
+                renderGate(body, group.gate(), () -> session.hasData(group.items()), group.binary(), details);
+                body = details;
+            }
+            var screen = getResources().getConfiguration();
+            boolean compact = group.compact() && screen.screenWidthDp >= 380 && screen.fontScale <= 1.1f;
+            for (ChecklistCatalog.Item item : group.items()) renderField(body, item, recordingAllowed, compact);
+        }
+    }
+
+    private void renderGate(LinearLayout parent, ChecklistCatalog.Gate gate, BooleanSupplier hasPreviousData,
+                            boolean binary, LinearLayout details) {
+        ui.heading(parent, gate.question(), 16, 10);
+        RadioGroup choices = new RadioGroup(this);
+        choices.setOrientation(RadioGroup.HORIZONTAL);
+        RadioButton yes = gateOption(choices, gate, R.string.checklist_yes);
+        RadioButton no = gateOption(choices, gate, R.string.checklist_no);
+        RadioButton unknown = gateOption(choices, gate, R.string.checklist_unspecified);
+        Boolean initial = session.decision(gate);
+        choices.check(initial == null ? unknown.getId() : initial ? yes.getId() : no.getId());
+        ui.add(parent, choices, 2);
+        TextView negative = ui.text(parent, gate.negative(), 14, false, R.color.ui_muted, 0);
+        TextView hidden = ui.text(parent, getString(R.string.checklist_saved_hidden), 14, false, R.color.ui_muted, 4);
+        ui.add(parent, details, 0);
+        Runnable visibility = () -> {
+            Boolean answer = session.decision(gate);
+            boolean excluded = Boolean.FALSE.equals(answer);
+            boolean hasData = hasPreviousData.getAsBoolean();
+            boolean show = !excluded && (hasData || !binary && Boolean.TRUE.equals(answer));
+            details.setVisibility(show ? View.VISIBLE : View.GONE);
+            negative.setVisibility(excluded ? View.VISIBLE : View.GONE);
+            hidden.setVisibility(excluded && hasData ? View.VISIBLE : View.GONE);
+        };
+        visibility.run();
+        choices.setOnCheckedChangeListener((view, selected) -> {
+            Boolean answer = selected == yes.getId() ? Boolean.TRUE : selected == no.getId() ? Boolean.FALSE : null;
+            updateSession(session.withDecision(gate, answer));
+            visibility.run();
+        });
+    }
+
+    private RadioButton gateOption(RadioGroup choices, ChecklistCatalog.Gate gate, int title) {
+        RadioButton button = new RadioButton(this);
+        button.setText(title);
+        button.setTextSize(14);
+        button.setMinHeight(ui.dp(48));
+        button.setContentDescription(gate.question() + " " + getString(title));
+        button.setId(View.generateViewId());
+        button.setSaveEnabled(false);
+        choices.addView(button, new RadioGroup.LayoutParams(0, -2, title == R.string.checklist_unspecified ? 1.5f : 1));
+        gateControls.add(button);
+        return button;
+    }
+
+    private LinearLayout buttonRow(LinearLayout parent, int gap) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        ui.add(parent, row, gap);
+        return row;
+    }
+
+    private void rowAction(LinearLayout row, int title, ScreenUi.Action style, Runnable callback) {
+        Button button = action(row, title, 0, style, 0, callback);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1);
+        if (row.getChildCount() > 1) params.setMarginStart(ui.dp(8));
+        button.setLayoutParams(params);
+    }
+
     private void sessionActions(LinearLayout page) {
-        action(page, R.string.session_save, R.drawable.ui_save, SECONDARY, 8, () -> move(() -> pick(SAVE)));
+        action(page, R.string.session_save, R.drawable.ui_save, SECONDARY, 12, () -> move(() -> pick(SAVE)));
         action(page, R.string.checklist_menu, R.drawable.ui_back, QUIET, 8, () -> move(this::menu));
     }
 
@@ -187,22 +263,25 @@ public final class ChecklistActivity extends Activity implements ChecklistCaptur
             .setView(scroll).setNegativeButton(android.R.string.cancel, null).create();
         statusRows.clear();
         dialog.setOnDismissListener(ignored -> statusRows.clear());
-        for (ChecklistCatalog.Section section : catalog.sections) {
-            ui.heading(list, section.title(), 18, 12);
-            for (ChecklistCatalog.Item item : section.items()) {
-                Button row = ui.button(list, statusLabel(item), 0, SECONDARY, 8);
-                statusRows.put(item.id(), row);
-                row.setOnClickListener(v -> {
-                    dialog.dismiss();
-                    openItem(item.id());
-                });
-            }
+        for (int i = 0; i < catalog.sections.size(); i++) {
+            int index = i;
+            Button row = ui.button(list, statusLabel(i), 0, SECONDARY, 8);
+            statusRows.put(index, row);
+            row.setOnClickListener(v -> {
+                dialog.dismiss();
+                openBlock(index);
+            });
         }
         dialog.show();
     }
 
-    private String statusLabel(ChecklistCatalog.Item item) {
-        return item.title() + "\n" + getString(session.answer(item.id()).status());
+    private String statusLabel(int index) {
+        ChecklistCatalog.Section section = catalog.sections.get(index);
+        ChecklistSession.Progress progress = session.progress(section);
+        String status = Boolean.FALSE.equals(session.decision(section.gate())) ? section.gate().negative()
+            : progress.total() == 0 ? getString(R.string.checklist_not_applicable)
+            : getString(R.string.checklist_block_progress, progress.filled(), progress.total());
+        return section.shortTitle() + "\n" + status;
     }
 
     private void addMessage(LinearLayout parent) {
@@ -219,47 +298,81 @@ public final class ChecklistActivity extends Activity implements ChecklistCaptur
         return button;
     }
 
-    private EditText answerEditor(LinearLayout parent, String id, TextView label) {
-        EditText field = ui.editor(2);
-        field.setHint(R.string.checklist_answer_hint);
+    private void renderField(LinearLayout parent, ChecklistCatalog.Item item, boolean recordingAllowed, boolean inline) {
+        String id = item.id();
+        LinearLayout row = inline ? buttonRow(parent, 6) : null;
+        TextView label = ui.heading(inline ? row : parent, item.title(), 16, inline ? 0 : 12);
+        if (inline) {
+            LinearLayout.LayoutParams labelSize = new LinearLayout.LayoutParams(ui.dp(106), -2);
+            labelSize.setMarginEnd(ui.dp(8));
+            label.setLayoutParams(labelSize);
+        }
+        if (item.question() || !item.hint().isEmpty()) {
+            String help = item.question() ? item.prompt() : item.hint();
+            ui.text(parent, help, 14, false, R.color.ui_muted, 4);
+        }
+        if (!inline) row = buttonRow(parent, 4);
+        TextView excluded = ui.text(parent, getString(R.string.checklist_not_applicable), 14, true, R.color.ui_muted, 4);
+        EditText field = ui.editor(1);
+        field.setMaxLines(4);
+        if (!inline) field.setHint(R.string.checklist_answer_hint);
         field.setId(View.generateViewId());
         field.setSaveEnabled(false);
         label.setLabelFor(field.getId());
         field.setText(session.answer(id).text());
-        ui.add(parent, field, 8);
+        row.addView(field, new LinearLayout.LayoutParams(0, -2, 1));
         fileControls.add(field);
         field.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence value, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence value, int start, int before, int count) {
-                if (!updatingEditor) updateAnswer(id, session.answer(id).withText(value.toString()));
+                if (!updatingEditor) updateSession(session.withAnswer(id, session.answer(id).withText(value.toString())));
             }
             @Override public void afterTextChanged(Editable value) {}
         });
-        return field;
+        Button record = null;
+        if (recordingAllowed) {
+            record = ui.button(row, "", R.drawable.ui_microphone, SECONDARY, 0);
+            record.setOnClickListener(v -> record(id));
+            record.setContentDescription(getString(R.string.checklist_record, item.title()));
+            compact(record);
+        }
+        Button options = ui.button(row, "⋯", 0, QUIET, 0);
+        options.setContentDescription(getString(R.string.checklist_field_options, item.title()));
+        compact(options);
+        fileControls.add(options);
+        options.setOnClickListener(v -> {
+            if (!fileBusy && capture.state() == ChecklistCapture.State.IDLE) fieldOptions(item, field);
+        });
+        fields.put(id, new FieldViews(field, record, excluded));
     }
 
-    private void applicability(LinearLayout parent, String id) {
-        CheckBox mark = new CheckBox(this);
-        mark.setText(R.string.checklist_not_applicable);
-        mark.setTextColor(ui.color(R.color.ui_ink));
-        mark.setTextSize(16);
-        mark.setMinHeight(ui.dp(48));
-        mark.setChecked(session.answer(id).notApplicable());
-        mark.setOnCheckedChangeListener((view, checked) ->
-            updateAnswer(id, session.answer(id).withApplicability(checked)));
-        ui.add(parent, mark, 4);
-        fileControls.add(mark);
+    private void compact(Button button) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48));
+        params.setMarginStart(ui.dp(4));
+        button.setLayoutParams(params);
+        button.setGravity(android.view.Gravity.CENTER);
     }
 
-    private void updateAnswer(String id, ChecklistSession.Answer answer) {
-        ChecklistSession updated = session.withAnswer(id, answer);
+    private void fieldOptions(ChecklistCatalog.Item item, EditText field) {
+        ChecklistSession.Answer answer = session.answer(item.id());
+        String applicability = getString(answer.notApplicable()
+            ? R.string.checklist_make_applicable : R.string.checklist_not_applicable);
+        String[] actions = !answer.notApplicable() && field.length() != 0
+            ? new String[]{applicability, getString(R.string.checklist_clear)} : new String[]{applicability};
+        new AlertDialog.Builder(this).setTitle(item.title())
+            .setItems(actions, (dialog, selected) -> {
+                if (selected == 0) {
+                    updateSession(session.withAnswer(item.id(), answer.withApplicability(!answer.notApplicable())));
+                } else field.setText("");
+            }).setNegativeButton(android.R.string.cancel, null).show();
+    }
+
+    private void updateSession(ChecklistSession updated) {
         if (updated != session) {
             session = updated;
             editsPending = true;
             main.removeCallbacks(autosave);
             main.postDelayed(autosave, EDIT_SAVE_DELAY_MS);
-            Button row = statusRows.get(id);
-            if (row != null) row.setText(statusLabel(catalog.items.get(catalog.indexOf(id))));
         }
         refresh();
     }
@@ -272,17 +385,37 @@ public final class ChecklistActivity extends Activity implements ChecklistCaptur
             completion.setText(getString(R.string.checklist_completion, percent));
         }
         ChecklistCapture.State state = capture.state();
-        if (record != null) {
-            boolean recording = state == ChecklistCapture.State.RECORDING;
-            record.setEnabled(!fileBusy && (recording || state == ChecklistCapture.State.IDLE));
-            record.setText(recording ? R.string.main_stop : R.string.checklist_record);
-            if (recording != (record.getTag() == ChecklistCapture.State.RECORDING)) {
-                ui.styleButton(record, recording ? R.drawable.ui_stop : R.drawable.ui_microphone,
+        for (Map.Entry<String, FieldViews> entry : fields.entrySet()) {
+            String id = entry.getKey();
+            FieldViews field = entry.getValue();
+            boolean applicable = !session.answer(id).notApplicable();
+            field.input().setEnabled(!fileBusy && applicable);
+            field.notApplicable().setVisibility(applicable ? View.GONE : View.VISIBLE);
+            if (field.record() == null) continue;
+            boolean recording = state == ChecklistCapture.State.RECORDING && id.equals(recordingField);
+            Button button = field.record();
+            button.setEnabled(!fileBusy && applicable && (recording || state == ChecklistCapture.State.IDLE));
+            if (recording != Boolean.TRUE.equals(button.getTag())) {
+                ui.styleButton(button, recording ? R.drawable.ui_stop : R.drawable.ui_microphone,
                     recording ? DANGER : SECONDARY);
-                record.setTag(state);
+                button.setContentDescription(recording ? getString(R.string.main_stop)
+                    : getString(R.string.checklist_record, catalog.item(id).title()));
+                button.setTag(recording);
             }
+        }
+        for (RadioButton button : gateControls) button.setEnabled(!fileBusy && state == ChecklistCapture.State.IDLE);
+        for (Map.Entry<Integer, Button> entry : statusRows.entrySet()) {
+            String label = statusLabel(entry.getKey());
+            if (!label.contentEquals(entry.getValue().getText())) entry.getValue().setText(label);
+        }
+        if (recovery != null) {
             recovery.setVisibility(state == ChecklistCapture.State.FAILED ? View.VISIBLE : View.GONE);
             retry.setVisibility(capture.canRetry() ? View.VISIBLE : View.GONE);
+        }
+        if (captureLabel != null) {
+            ChecklistCatalog.Item item = catalog.item(recordingField);
+            captureLabel.setVisibility(item != null && state != ChecklistCapture.State.IDLE ? View.VISIBLE : View.GONE);
+            if (item != null) captureLabel.setText(getString(R.string.checklist_recording_field, item.title()));
         }
         String text = switch (state) {
             case RECOGNIZING -> getString(R.string.checklist_processing);
@@ -304,7 +437,9 @@ public final class ChecklistActivity extends Activity implements ChecklistCaptur
         render();
     }
 
-    private void openItem(String id) { move(() -> navigate(id, false)); }
+    private void openBlock(int index) {
+        move(() -> navigate(catalog.sections.get(index).firstItemId(), false));
+    }
 
     private void move(Runnable destination) {
         if (fileBusy || pendingMove != null) return;
@@ -312,7 +447,6 @@ public final class ChecklistActivity extends Activity implements ChecklistCaptur
             case RECORDING, RECOGNIZING -> {
                 pendingMove = destination;
                 capture.stop();
-                ui.scrollTo(message);
             }
             case FAILED -> {
                 capture.discard();
@@ -350,6 +484,9 @@ public final class ChecklistActivity extends Activity implements ChecklistCaptur
         if (fileBusy) return;
         if (!showingSession) finish();
         else if (openedFromSummary && !session.summary) move(() -> navigate(session.itemId, true));
+        else if (!session.summary && catalog.sectionIndex(session.itemId) > 0) {
+            openBlock(catalog.sectionIndex(session.itemId) - 1);
+        }
         else move(this::menu);
     }
 
@@ -494,10 +631,12 @@ public final class ChecklistActivity extends Activity implements ChecklistCaptur
         refresh();
     }
 
-    private void record() {
+    private void record(String id) {
+        if (fileBusy) return;
         if (capture.state() == ChecklistCapture.State.RECORDING) {
-            capture.stop();
+            if (id.equals(recordingField)) capture.stop();
         } else if (capture.state() == ChecklistCapture.State.IDLE) {
+            recordingField = id;
             if (audio.needsPermission()) {
                 requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, MIC);
             } else startRecording();
@@ -506,7 +645,7 @@ public final class ChecklistActivity extends Activity implements ChecklistCaptur
 
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
-        if (request != MIC || !showingSession || session.summary) return;
+        if (request != MIC || !fields.containsKey(recordingField) || !showingSession || session.summary) return;
         if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) startRecording();
         else {
             notice = R.string.checklist_mic_denied;
@@ -518,7 +657,7 @@ public final class ChecklistActivity extends Activity implements ChecklistCaptur
         notice = 0;
         seconds = 0;
         try {
-            capture.start(session.itemId);
+            capture.start(recordingField);
         } catch (Exception | LinkageError error) {
             Log.w("ChecklistActivity", "Could not start recording", error);
             notice = error instanceof SecurityException ? R.string.checklist_mic_denied : R.string.checklist_recording_failed;
@@ -532,7 +671,6 @@ public final class ChecklistActivity extends Activity implements ChecklistCaptur
         if (active) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         refresh();
-        if (capture.state() == ChecklistCapture.State.FAILED) ui.scrollTo(message);
     }
 
     @Override public void captureSeconds(int elapsed) {
@@ -542,11 +680,14 @@ public final class ChecklistActivity extends Activity implements ChecklistCaptur
 
     @Override public void captured(String id, String transcript) {
         ChecklistSession.Answer answer = session.answer(id).append(transcript);
-        updateAnswer(id, answer);
-        updatingEditor = true;
-        editor.setText(answer.text());
-        editor.setSelection(editor.length());
-        updatingEditor = false;
+        FieldViews field = fields.get(id);
+        if (field != null) {
+            updatingEditor = true;
+            field.input().setText(answer.text());
+            field.input().setSelection(field.input().length());
+            updatingEditor = false;
+        }
+        updateSession(session.withAnswer(id, answer));
         captureChanged();
         if (pendingMove == null) flushEdits();
         else continueMove();
@@ -561,8 +702,12 @@ public final class ChecklistActivity extends Activity implements ChecklistCaptur
     private void manualAfterFailure() {
         pendingMove = null;
         capture.discard();
-        editor.requestFocus();
-        getSystemService(InputMethodManager.class).showSoftInput(editor, InputMethodManager.SHOW_IMPLICIT);
+        FieldViews field = fields.get(recordingField);
+        if (field != null) {
+            field.input().requestFocus();
+            ui.scrollTo(field.input());
+            getSystemService(InputMethodManager.class).showSoftInput(field.input(), InputMethodManager.SHOW_IMPLICIT);
+        }
     }
 
     private void continueAfterFailure() {

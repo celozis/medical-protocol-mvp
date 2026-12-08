@@ -55,7 +55,9 @@ final class ScreenUi {
         return layout;
     }
 
-    LinearLayout page() {
+    LinearLayout page() { return page(null); }
+
+    LinearLayout page(LinearLayout footer) {
         scroll = new ScrollView(activity);
         scroll.setFillViewport(true);
         scroll.setBackgroundColor(color(R.color.ui_canvas));
@@ -70,14 +72,22 @@ final class ScreenUi {
         page.setOrientation(LinearLayout.VERTICAL);
         page.setFocusableInTouchMode(true);
         scroll.addView(page, new FrameLayout.LayoutParams(MATCH, WRAP, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
-        activity.setContentView(scroll);
+        View root = scroll;
+        if (footer != null) {
+            LinearLayout frame = column();
+            frame.setBackgroundColor(color(R.color.ui_canvas));
+            frame.addView(scroll, new LinearLayout.LayoutParams(MATCH, 0, 1));
+            frame.addView(footer, new LinearLayout.LayoutParams(MATCH, WRAP));
+            root = frame;
+        }
+        activity.setContentView(root);
         page.requestFocus();
-        applyInsets();
+        applyInsets(root);
         return page;
     }
 
     @SuppressWarnings("deprecation")
-    private void applyInsets() {
+    private void applyInsets(View root) {
         Window window = activity.getWindow();
         boolean night = (activity.getResources().getConfiguration().uiMode
             & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
@@ -100,13 +110,13 @@ final class ScreenUi {
                 | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
             controller.setSystemBarsAppearance(night ? 0 : bars, bars);
         }
-        scroll.setOnApplyWindowInsetsListener((view, insets) -> {
+        root.setOnApplyWindowInsetsListener((view, insets) -> {
             android.graphics.Insets safe = insets.getInsets(WindowInsets.Type.systemBars()
                 | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
             view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
             return WindowInsets.CONSUMED;
         });
-        scroll.requestApplyInsets();
+        root.requestApplyInsets();
     }
 
     void scrollTo(View view) {

@@ -4,14 +4,15 @@ import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.graphics.Rect;
 import android.net.Uri;
 import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.Button;
-import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.RadioButton;
 import android.widget.TextView;
 
 import org.json.JSONArray;
@@ -36,8 +37,16 @@ final class ChecklistScreenChecks {
     private static final String FIRST = "Время осмотра", SECOND = "Повод осмотра";
     private static final String WAITING = "Распознаём ответ. Подождите немного";
     private static final String NEW = "Начать новый осмотр", MENU = "К действиям с осмотром";
-    private static final String NEXT = "Следующий вопрос", FINISH = "Завершить осмотр";
-    private static final String RECORD = "Записать ответ", STOP = "Остановить запись";
+    private static final String NEXT = "Следующий блок", FINISH = "К сводке";
+    private static final String STOP = "Остановить запись", SECTIONS = "Блоки осмотра";
+    private static final String INSPECTION = "Сведения об осмотре", DIAGNOSIS = "Диагноз";
+    private static final String ANAMNESIS = "Особенности анамнеза", PHYSICAL = "Физикальное исследование";
+    private static final String RESULTS = "Результаты обследований", ALLERGY = "Аллергии и характер реакции";
+    private static final String CLINICAL_DIAGNOSIS = "Клинический диагноз";
+    private static final String ONCOLOGY = "Есть злокачественное новообразование?";
+    private static final String ALLERGIES = "Были аллергии или непереносимость?";
+    private static final String PHYSICAL_PERFORMED = "Физикальное исследование проведено?";
+    private static final String RESULTS_PERFORMED = "Проводились обследования или медицинские вмешательства?";
     private static final String OPEN = "Открыть сеанс JSON", SAVE = "Сохранить сеанс JSON";
     private final Instrumentation test;
     private final ScriptedAudio audio = new ScriptedAudio();
@@ -77,186 +86,224 @@ final class ChecklistScreenChecks {
 
     private void emptyAndCompleteness() throws Exception {
         tap(checklist, NEW);
+        require(editor(FIRST) != null && editor(SECOND) != null && editor("Планируемое вмешательство") != null,
+            "Связанные поля доступны вместе на первом экране");
+        setText(editor(FIRST), "в учебных целях");
+        setText(editor(SECOND), " \u00a0\t");
+        tap(checklist, SECTIONS);
+        tapDialog(INSPECTION + "\n1 из 4");
         tap(checklist, NEXT);
-        require(visible(checklist, SECOND), "Пустой пункт можно пропустить сразу");
-        tap(checklist, "Предыдущий пункт");
-        require(visible(checklist, FIRST), "Можно вернуться к первому пункту");
-        tap(checklist, FINISH);
-        require(visible(checklist, "Заполнение · 0%"), "Пустая сводка показывает 0%");
-        for (String section : Arrays.asList("Сведения об осмотре", "Диагноз", "Особенности анамнеза",
-                "Физикальное исследование", "Результаты обследований", "Оценки по шкалам",
-                "Совместный осмотр при невозможности анестезиологического пособия",
+        require(visible(checklist, "Блок 2 из 8") && editor(CLINICAL_DIAGNOSIS) != null, "Открывается блок диагноза");
+        require(editor("Код TNM") == null && editor("Стадия онкологического заболевания") == null,
+            "Код и стадия скрыты до ответа об онкологическом заболевании");
+        choose(ONCOLOGY, "Да");
+        require(editor("Код TNM") != null && editor("Стадия онкологического заболевания") != null,
+            "Код и стадия доступны одновременно");
+        setText(editor("Код TNM"), "Код указан в учебных данных");
+        choose(ONCOLOGY, "Нет");
+        require(editor("Код TNM") == null, "Отрицательный ответ сворачивает поля целиком");
+        choose(ONCOLOGY, "Да");
+        require(text(editor("Код TNM")).equals("Код указан в учебных данных"), "Повторно раскрытое поле сохраняет текст");
+        tap(checklist, "Назад");
+        require(visible(checklist, "Блок 1 из 8"), "Назад возвращает предыдущий блок");
+        tap(checklist, NEXT);
+        tap(checklist, NEXT);
+        require(visible(checklist, ANAMNESIS), "Анамнез следует за диагнозом");
+        choose(ALLERGIES, "Нет");
+        require(editor(ALLERGY) == null && visible(checklist, "Аллергий и непереносимости нет"),
+            "Ответ об отсутствии аллергий сразу завершает уточнение");
+        choose("Есть обструктивное сонное апноэ?", "Да");
+        require(editor("Обструктивное сонное апноэ") == null, "Для ответа о наличии апноэ достаточно одного выбора");
+        tap(checklist, NEXT);
+        choose(PHYSICAL_PERFORMED, "Нет");
+        require(editor("Температура") == null && visible(checklist, "Исследование не проводилось"),
+            "Один отрицательный ответ скрывает весь физикальный осмотр");
+        choose(PHYSICAL_PERFORMED, "Да");
+        for (String field : Arrays.asList("Температура", "ЧСС", "АД", "ЧДД", "SpO₂", "Рост", "Масса тела")) {
+            require(editor(field) != null, "Показатель «" + field + "» доступен вместе с остальными");
+        }
+        tap(checklist, "Показать · Аускультация лёгких и сердца");
+        require(editor("Аускультация лёгких") != null && editor("Аускультация сердца") != null,
+            "Связанные наблюдения раскрываются вместе");
+        tap(checklist, NEXT);
+        choose(RESULTS_PERFORMED, "Нет");
+        require(!visible(checklist, "Проводилась ЭКГ?"), "Для отсутствующих обследований достаточно одного ответа");
+        choose(RESULTS_PERFORMED, "Да");
+        choose("Проводилась ЭКГ?", "Нет");
+        choose("Есть результаты определения группы крови, резуса или Kell?", "Да");
+        require(editor("Интерпретация ЭКГ") == null && editor("Группа крови") != null
+            && editor("Резус-принадлежность") != null && editor("Антиген K1 системы Kell") != null,
+            "Можно раскрыть одну группу результатов и отметить отсутствие другой");
+        choose(RESULTS_PERFORMED, "Нет");
+        require(editor("Группа крови") == null, "Общий ответ скрывает и раскрытые группы");
+        choose(RESULTS_PERFORMED, "Не указано");
+        require(editor("Группа крови") != null && visible(checklist, "ЭКГ не проводилась"),
+            "При сбросе общего ответа частные решения снова видны");
+        tap(checklist, NEXT);
+        tap(checklist, "Показать · Оценки дыхательных путей");
+        for (String key : Arrays.asList("Класс по Mallampati", "Класс по Cormack–Lehane", "Индекс El-Ganzouri")) {
+            require(editor(key) != null, "Шкала «" + key + "» доступна в общем блоке");
+        }
+        tap(checklist, NEXT);
+        choose("Требуется совместный осмотр из-за невозможности анестезиологического пособия?", "Нет");
+        require(editor("Оформление совместного осмотра") == null, "Совместный осмотр показывается по условию источника");
+        tap(checklist, NEXT);
+        choose("Назначена премедикация?", "Нет");
+        require(editor("Премедикация") == null, "Отсутствующую премедикацию можно пропустить одним ответом");
+        tap(checklist, "Завершить осмотр");
+        for (String section : Arrays.asList(INSPECTION, DIAGNOSIS, ANAMNESIS, PHYSICAL, RESULTS,
+                "Оценки по шкалам", "Совместный осмотр при невозможности анестезиологического пособия",
                 "Планируемое пособие и профилактика")) {
             require(visible(checklist, section), "В сводке есть раздел «" + section + "»");
         }
-        for (String key : Arrays.asList("Температура", "ЧСС", "АД", "ЧДД", "SpO₂", "Рост", "Масса тела",
-                "Класс по Mallampati", "Класс по Cormack–Lehane", "Индекс El-Ganzouri")) {
-            require(editor(key) != null, "Показатель «" + key + "» имеет отдельное поле");
-        }
-        setText(editor(FIRST), "нет");
-        setText(editor(SECOND), "Учебный осмотр");
-        List<CheckBox> marks = views(checklist, CheckBox.class);
-        require(marks.size() > 4, "Есть отдельные отметки применимости");
-        test.runOnMainSync(() -> {
-            for (int i = 4; i < marks.size(); i++) marks.get(i).setChecked(true);
-        });
-        require(visible(checklist, "Заполнение · 50%"), "Два ответа среди четырёх применимых дают 50%");
-        test.runOnMainSync(() -> marks.get(2).setChecked(true));
-        require(visible(checklist, "Заполнение · 67%"), "Исключение пустого пункта даёт 67%");
-        setText(editor(SECOND), " \u00a0\t");
-        require(visible(checklist, "Заполнение · 33%"), "Пробельный ответ не считается, ответ «нет» считается");
-        test.runOnMainSync(() -> {
-            for (CheckBox mark : marks) mark.setChecked(true);
-        });
-        tap(checklist, "Заполнение · —");
-        tapDialog(FIRST + "\nНе применимо");
-        CheckBox mark = views(checklist, CheckBox.class).get(0);
-        test.runOnMainSync(() -> mark.setChecked(false));
-        require("нет".equals(text(singleEditor())), "Ответ из сводки доступен при переходе из списка статусов");
-        tap(checklist, FINISH);
-        require(visible(checklist, "Заполнение · 100%"), "Снятие отметки возвращает заполненный пункт");
-        tap(checklist, MENU);
+        tap(checklist, ANAMNESIS);
+        require(visible(checklist, "Аллергий и непереносимости нет") && editor(ALLERGY) == null,
+            "Сводка показывает явный ответ и убирает уточнения");
+        tap(checklist, INSPECTION);
+        options(SECOND, "Не применимо");
+        require(!onMain(() -> editorFromView(SECOND).isEnabled()), "Из сводки можно исключить отдельное поле");
+        options(SECOND, "Снять отметку «Не применимо»");
+        require(onMain(() -> editorFromView(SECOND).isEnabled()), "Отметку можно снять");
+        sessionMenu();
         tap(checklist, NEW);
         tapDialog("Удалить текущий осмотр");
         tapDialog("Отмена");
         tap(checklist, "Продолжить осмотр");
-        require(visible(checklist, "Заполнение · 100%"), "Отмена удаления сохраняет сводку");
-        tap(checklist, MENU);
+        require(visible(checklist, "Сводка осмотра"), "Отмена удаления сохраняет сводку");
+        sessionMenu();
         discardAndStart();
     }
 
     private void recordingAndTransitions() throws Exception {
         audio.deny = true;
-        tap(checklist, RECORD);
+        record(FIRST);
         await(() -> visible(checklist, "Нет доступа к микрофону. Ответ можно ввести вручную."));
-        setText(singleEditor(), "Ручной ответ");
-        tap(checklist, "Очистить ответ");
-        require(text(singleEditor()).isEmpty(), "После отказа в микрофоне доступен ручной ввод");
+        setText(editor(FIRST), "Ручной ответ");
+        options(FIRST, "Очистить ответ");
+        require(text(editor(FIRST)).isEmpty(), "После отказа в микрофоне доступен ручной ввод");
         audio.deny = false;
 
-        tap(checklist, RECORD);
+        record(FIRST);
         tap(checklist, STOP);
         audio.awaitRecognition();
         audio.complete("За тридцать минут.");
-        await(() -> text(singleEditor()).equals("За тридцать минут."));
-        setText(singleEditor(), "За 30 минут.");
-        tap(checklist, RECORD);
+        await(() -> text(editor(FIRST)).equals("За тридцать минут."));
+        setText(editor(FIRST), "За 30 минут.");
+        record(FIRST);
         tap(checklist, NEXT);
         tap(checklist, NEXT);
         audio.awaitRecognition();
-        require(visible(checklist, FIRST) && visible(checklist, WAITING), "Переход ждёт текущую запись");
-        setText(singleEditor(), "За 25 минут.");
+        require(visible(checklist, INSPECTION) && visible(checklist, WAITING), "Переход ждёт текущую запись");
+        setText(editor(FIRST), "За 25 минут.");
         audio.complete("Запись уточнена.");
-        await(() -> visible(checklist, SECOND));
-        tap(checklist, "Предыдущий пункт");
-        require(text(singleEditor()).equals("За 25 минут. Запись уточнена."),
-            "Вторая запись один раз дописывается к актуальной ручной правке");
+        await(() -> visible(checklist, "Блок 2 из 8"));
+        tap(checklist, "Назад");
+        require(text(editor(FIRST)).equals("За 25 минут. Запись уточнена.") && text(editor(SECOND)).isEmpty(),
+            "Запись дописывается только к выбранному полю и сохраняет ручную правку");
         tap(checklist, NEXT);
-        require(text(singleEditor()).isEmpty(), "У следующего пункта остаётся пустой ответ");
-
-        tap(checklist, RECORD);
+        record(CLINICAL_DIAGNOSIS);
         tap(checklist, STOP);
         int failedFragment = audio.awaitRecognition();
         tap(checklist, NEXT);
         audio.complete(" ");
         await(() -> visible(checklist, "Повторить распознавание"));
-        require(visible(checklist, SECOND), "Пустое распознавание отменяет переход до решения врача");
+        require(visible(checklist, DIAGNOSIS), "Пустое распознавание оставляет текущий блок");
         tap(checklist, "Повторить распознавание");
         require(audio.awaitRecognition() == failedFragment, "Повтор работает с тем же аудиофрагментом");
         audio.fail();
         await(() -> visible(checklist, "Продолжить"));
         tap(checklist, "Продолжить");
-        require(visible(checklist, "Планируемое вмешательство") && text(singleEditor()).isEmpty(),
-            "Продолжение после ошибки выполняет ожидающий переход");
+        require(visible(checklist, ANAMNESIS), "Продолжение после ошибки выполняет ожидающий переход");
 
-        tap(checklist, RECORD);
-        tap(checklist, "Список пунктов");
-        tapDialog(SECOND + "\nПусто");
-        int procedureFragment = audio.awaitRecognition();
-        require(visible(checklist, "Планируемое вмешательство") && visible(checklist, WAITING),
-            "Переход из списка также ждёт запись");
+        choose(ALLERGIES, "Да");
+        record(ALLERGY);
+        tap(checklist, SECTIONS);
+        tapDialog(INSPECTION + "\n1 из 4");
+        int fragment = audio.awaitRecognition();
+        require(visible(checklist, ANAMNESIS) && visible(checklist, WAITING), "Переход из списка также ждёт запись");
         audio.fail();
         await(() -> visible(checklist, "Повторить распознавание"));
         tap(checklist, "Повторить распознавание");
-        require(audio.awaitRecognition() == procedureFragment, "Успешный повтор использует тот же фрагмент");
-        audio.complete("Учебное вмешательство.");
-        await(() -> visible(checklist, SECOND));
-        tap(checklist, NEXT);
-        tap(checklist, RECORD);
-        tap(checklist, STOP);
-        audio.awaitRecognition();
-        tap(checklist, "Предыдущий пункт");
-        require(visible(checklist, "Планируемое вмешательство") && visible(checklist, WAITING),
-            "Переход назад ждёт уже начатое распознавание");
-        audio.complete("Время уточнено.");
-        await(() -> visible(checklist, SECOND));
-        tap(checklist, RECORD);
-        tap(checklist, STOP);
-        audio.awaitRecognition();
-        tap(checklist, "Список пунктов");
-        await(() -> dialogNode(SECOND + "\nПусто") != null);
-        audio.complete("Уточнение.");
-        tapDialog(SECOND + "\nЗаполнено");
-        require(text(singleEditor()).equals("Уточнение."), "Открытый список обновляет статус после ASR");
-        tap(checklist, "Очистить ответ");
-        tap(checklist, RECORD);
-        tap(checklist, FINISH);
-        tap(checklist, FINISH);
-        audio.awaitRecognition();
-        require(visible(checklist, SECOND) && visible(checklist, WAITING), "Завершение ждёт запись");
-        audio.complete("Плановый осмотр.");
-        await(() -> editor(FIRST) != null);
-        require(text(editor(SECOND)).equals("Плановый осмотр."), "Запись попала в сводку");
+        require(audio.awaitRecognition() == fragment, "Успешный повтор использует тот же фрагмент");
+        audio.complete("Учебная аллергическая реакция.");
+        await(() -> visible(checklist, "Блок 1 из 8"));
 
-        tap(checklist, "Заполнение · 4%");
-        tapDialog(FIRST + "\nЗаполнено");
-        tap(checklist, "Очистить ответ");
-        tap(checklist, RECORD);
+        tap(checklist, NEXT);
+        record(CLINICAL_DIAGNOSIS);
+        tap(checklist, STOP);
+        audio.awaitRecognition();
+        tap(checklist, "Назад");
+        require(visible(checklist, DIAGNOSIS) && visible(checklist, WAITING), "Назад ждёт уже начатое распознавание");
+        audio.complete("Учебный диагноз.");
+        await(() -> visible(checklist, "Блок 1 из 8"));
+        record(SECOND);
+        tap(checklist, STOP);
+        audio.awaitRecognition();
+        tap(checklist, SECTIONS);
+        await(() -> dialogNode(INSPECTION + "\n1 из 4") != null);
+        audio.complete("Первичное уточнение.");
+        tapDialog(INSPECTION + "\n2 из 4");
+        require(text(editor(SECOND)).equals("Первичное уточнение."), "Открытый список обновляет статус после ASR");
+        options(SECOND, "Очистить ответ");
+        record(SECOND);
         tap(checklist, STOP);
         audio.awaitRecognition();
         tap(checklist, FINISH);
-        require(visible(checklist, WAITING), "Завершение ждёт уже начатое распознавание");
-        audio.complete("За полчаса.");
-        await(() -> editor(FIRST) != null);
-        require(text(editor(FIRST)).equals("За полчаса."), "После очистки запись заполняет поле заново");
+        tap(checklist, FINISH);
+        require(visible(checklist, WAITING), "Завершение ждёт начатое распознавание второго поля");
+        audio.complete("Плановый осмотр.");
+        openSummaryBlock(INSPECTION);
+        require(text(editor(SECOND)).equals("Плановый осмотр."), "Запись попала в нужное поле сводки");
+        options(FIRST, "Очистить ответ");
+        sessionMenu();
+        tap(checklist, "Продолжить осмотр");
+        tap(checklist, ANAMNESIS);
+        choose(ALLERGIES, "Нет");
+        tap(checklist, PHYSICAL);
+        choose(PHYSICAL_PERFORMED, "Нет");
+        tap(checklist, INSPECTION);
         setText(editor(FIRST), "За 30 мин.");
     }
 
     private void filesAndRecovery() throws Exception {
         reopenChecklist();
         tap(checklist, "Продолжить осмотр");
+        openSummaryBlock(INSPECTION);
         require(text(editor(FIRST)).equals("За 30 мин."), "Неэкспортированная сводка восстановилась");
-        tap(checklist, MENU);
+        sessionMenu();
         tap(checklist, NEW);
         withPicker(Intent.ACTION_CREATE_DOCUMENT, null, false, () -> tapDialog("Сохранить в JSON и начать новый"));
         tap(checklist, "Продолжить осмотр");
+        openSummaryBlock(INSPECTION);
         require(text(editor(FIRST)).equals("За 30 мин."), "Отмена выбора файла сохраняет текущий сеанс");
-        tap(checklist, MENU);
+        sessionMenu();
         tap(checklist, NEW);
         withPicker(Intent.ACTION_CREATE_DOCUMENT, directory, true, () -> tapDialog("Сохранить в JSON и начать новый"));
         await(() -> visible(checklist, "Не удалось сохранить сеанс. Выберите другой файл или папку."));
         tap(checklist, "Продолжить осмотр");
+        openSummaryBlock(INSPECTION);
         require(text(editor(FIRST)).equals("За 30 мин."), "Ошибка записи JSON не заменяет сеанс");
 
         File sessionFile = new File(directory, "saved-session.json");
-        tap(checklist, MENU);
+        sessionMenu();
         tap(checklist, NEW);
         withPicker(Intent.ACTION_CREATE_DOCUMENT, sessionFile, true, () -> tapDialog("Сохранить в JSON и начать новый"));
-        await(() -> visible(checklist, FIRST) && views(checklist, EditText.class).size() == 1);
-        require(text(singleEditor()).isEmpty(), "Экспорт сохраняет текущий сеанс и начинает новый");
+        await(() -> visible(checklist, "Блок 1 из 8"));
+        require(text(editor(FIRST)).isEmpty(), "Экспорт сохраняет текущий сеанс и начинает новый");
         JSONObject saved = new JSONObject(read(sessionFile));
         JSONArray raw = saved.getJSONArray("items").getJSONObject(0).getJSONArray("transcripts");
-        require(raw.length() == 3 && raw.getString(0).equals("За тридцать минут.")
-                && raw.getString(1).equals("Запись уточнена.") && raw.getString(2).equals("За полчаса."),
-            "В экспорт попали исходные фрагменты первой, второй и повторной записи после очистки");
+        require(raw.length() == 2 && raw.getString(0).equals("За тридцать минут.")
+                && raw.getString(1).equals("Запись уточнена."), "Очистка текста оставляет исходные фрагменты в JSON");
+        require(Boolean.FALSE.equals(saved.getJSONObject("decisions").get("physical-performed")),
+            "Отрицательный ответ по блоку сохранён отдельно от пустых полей");
         tap(checklist, NEXT);
-        setText(singleEditor(), "Новый учебный ответ");
+        setText(editor(CLINICAL_DIAGNOSIS), "Новый учебный ответ");
         reopenChecklist();
         tap(checklist, "Продолжить осмотр");
-        require(visible(checklist, SECOND) && text(singleEditor()).equals("Новый учебный ответ"),
-            "Незавершённый осмотр восстанавливает последний пункт и текст");
+        require(visible(checklist, DIAGNOSIS) && text(editor(CLINICAL_DIAGNOSIS)).equals("Новый учебный ответ"),
+            "Незавершённый осмотр восстанавливает последний блок и текст");
 
-        tap(checklist, MENU);
+        sessionMenu();
         File corrupt = new File(directory, "corrupt.json");
         String versionError = new JSONObject(read(sessionFile)).put("version", 999).toString();
         String deepJson = "{\"format\":\"medical-protocol-android-checklist\",\"deep\":"
@@ -267,13 +314,16 @@ final class ChecklistScreenChecks {
             withPicker(Intent.ACTION_OPEN_DOCUMENT, corrupt, true, () -> tap(checklist, OPEN));
             await(() -> visible(checklist, "Не удалось открыть сеанс. Файл недоступен, повреждён или имеет неизвестный формат."));
             tap(checklist, "Продолжить осмотр");
-            require(text(singleEditor()).equals("Новый учебный ответ"), "Повреждённый файл сохраняет текущий сеанс");
-            tap(checklist, MENU);
+            require(text(editor(CLINICAL_DIAGNOSIS)).equals("Новый учебный ответ"), "Повреждённый файл сохраняет текущий сеанс");
+            sessionMenu();
         }
         withPicker(Intent.ACTION_OPEN_DOCUMENT, sessionFile, true, () -> tap(checklist, OPEN));
-        await(() -> visible(checklist, "Сводка осмотра"));
+        openSummaryBlock(INSPECTION);
         require(text(editor(FIRST)).equals("За 30 мин."), "Экспортированная сводка открывается с ручной правкой");
 
+        tap(checklist, PHYSICAL);
+        require(editor("Температура") == null && visible(checklist, "Исследование не проводилось"),
+            "JSON восстанавливает отрицательный ответ и скрывает поля блока");
         File reopened = new File(directory, "reopened.json");
         withPicker(Intent.ACTION_CREATE_DOCUMENT, reopened, true, () -> tap(checklist, SAVE));
         await(() -> visible(checklist, "Сеанс сохранён."));
@@ -281,7 +331,7 @@ final class ChecklistScreenChecks {
         require(copy.getJSONArray("items").toString().equals(saved.getJSONArray("items").toString()),
             "Импорт сохраняет исходные фрагменты, правки и пропуски");
 
-        tap(checklist, MENU);
+        sessionMenu();
         File old = new File(directory, "legacy.json");
         write(old, "{\"format\":\"medical-protocol-android\",\"version\":1,"
             + "\"transcript\":\"Учебный диалог.\",\"text\":\"Проверенный учебный диалог.\",\"draft\":null}");
@@ -296,7 +346,24 @@ final class ChecklistScreenChecks {
         }
         checklist = launchFromHome("Опрос по чек-листу", ChecklistActivity.class.getName());
         tap(checklist, "Продолжить осмотр");
+        openSummaryBlock(INSPECTION);
         require(text(editor(FIRST)).equals("За 30 мин."), "Старый JSON не меняет текущий опрос");
+        sessionMenu();
+        File previousChecklist = new File(directory, "checklist-v1.json");
+        JSONObject v1 = new JSONObject(read(sessionFile)).put("version", 1)
+            .put("resume", new JSONObject().put("item", "temperature").put("summary", false));
+        v1.remove("decisions");
+        JSONArray originalItems = v1.getJSONArray("items");
+        for (int i = 0; i < originalItems.length(); i++) {
+            JSONObject item = originalItems.getJSONObject(i);
+            if (item.getString("id").equals("temperature")) item.put("text", "Учебное измерение");
+        }
+        write(previousChecklist, v1.toString());
+        withPicker(Intent.ACTION_OPEN_DOCUMENT, previousChecklist, true, () -> tap(checklist, OPEN));
+        await(() -> editor("Температура") != null);
+        require(text(editor("Температура")).equals("Учебное измерение")
+                && visible(checklist, "Блок 4 из 8"),
+            "Сеанс старого опроса сохраняет результат и открывает нужный блок");
         test.runOnMainSync(checklist::finish);
         test.waitForIdleSync();
         Instrumentation.ActivityMonitor openedChecklist = test.addMonitor(ChecklistActivity.class.getName(), null, false);
@@ -304,11 +371,38 @@ final class ChecklistScreenChecks {
             withPicker(Intent.ACTION_OPEN_DOCUMENT, sessionFile, true, () -> tap(home, OPEN));
             checklist = openedChecklist.waitForActivityWithTimeout(8000);
             require(checklist != null, "JSON опроса открывается через общую кнопку на главном экране");
-            await(() -> editor(FIRST) != null);
+            openSummaryBlock(INSPECTION);
             require(text(editor(FIRST)).equals("За 30 мин."), "Общая кнопка открывает сводку из JSON опроса");
         } finally {
             test.removeMonitor(openedChecklist);
         }
+    }
+
+    private void choose(String question, String value) {
+        String selection = question + " " + value;
+        tap(checklist, selection);
+        List<String> checked = onMain(() -> find(checklist.getWindow().getDecorView(), RadioButton.class).stream()
+            .filter(choice -> choice.isChecked() && choice.getContentDescription().toString().startsWith(question + " "))
+            .map(choice -> choice.getContentDescription().toString()).collect(java.util.stream.Collectors.toList()));
+        require(checked.equals(Collections.singletonList(selection)),
+            "Видимый ответ соответствует выбранному для вопроса «" + question + "»");
+    }
+
+    private void sessionMenu() {
+        if (visible(checklist, "Действия с осмотром")) tap(checklist, "Действия с осмотром");
+        tap(checklist, MENU);
+    }
+
+    private void record(String field) { tap(checklist, "Диктовать: " + field); }
+
+    private void options(String field, String action) {
+        tap(checklist, "Действия с полем «" + field + "»");
+        tapDialog(action);
+    }
+
+    private void openSummaryBlock(String title) {
+        await(() -> visible(checklist, "Сводка осмотра"));
+        tap(checklist, title);
     }
 
     private void discardAndStart() {
@@ -355,7 +449,12 @@ final class ChecklistScreenChecks {
     private void tap(Activity activity, String label) {
         await(() -> onMain(() -> {
             for (Button button : find(activity.getWindow().getDecorView(), Button.class)) {
-                if (button.isEnabled() && label.contentEquals(button.getText())) return button.performClick();
+                if (button.isEnabled() && (label.contentEquals(button.getText())
+                        || button.getContentDescription() != null && label.contentEquals(button.getContentDescription()))) {
+                    button.requestRectangleOnScreen(new Rect(0, 0, button.getWidth(), button.getHeight()), true);
+                    button.performClick();
+                    return true;
+                }
             }
             return false;
         }), "Доступно действие «" + label + "»");
@@ -387,20 +486,15 @@ final class ChecklistScreenChecks {
             .anyMatch(view -> label.contentEquals(view.getText())));
     }
 
-    private EditText singleEditor() {
-        List<EditText> fields = views(checklist, EditText.class);
-        return fields.size() == 1 ? fields.get(0) : null;
-    }
+    private EditText editor(String title) { return onMain(() -> editorFromView(title)); }
 
-    private EditText editor(String title) {
-        return onMain(() -> {
-            View root = checklist.getWindow().getDecorView();
-            for (TextView label : find(root, TextView.class)) {
-                if (title.contentEquals(label.getText()) && label.getLabelFor() != View.NO_ID
-                        && root.findViewById(label.getLabelFor()) instanceof EditText field) return field;
-            }
-            return null;
-        });
+    private EditText editorFromView(String title) {
+        View root = checklist.getWindow().getDecorView();
+        for (TextView label : find(root, TextView.class)) {
+            if (title.contentEquals(label.getText()) && label.getLabelFor() != View.NO_ID
+                    && root.findViewById(label.getLabelFor()) instanceof EditText field) return field;
+        }
+        return null;
     }
 
     private void setText(EditText field, String value) {
@@ -410,10 +504,6 @@ final class ChecklistScreenChecks {
 
     private String text(EditText field) {
         return field == null ? "" : onMain(() -> field.getText().toString());
-    }
-
-    private <T extends View> List<T> views(Activity activity, Class<T> type) {
-        return onMain(() -> find(activity.getWindow().getDecorView(), type));
     }
 
     private static <T extends View> List<T> find(View root, Class<T> type) {
