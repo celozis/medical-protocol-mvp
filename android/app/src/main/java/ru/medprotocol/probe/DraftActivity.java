@@ -11,7 +11,7 @@ import android.text.Editable;
 import android.text.TextWatcher;
 import android.util.Log;
 import android.view.View;
-import android.view.ViewGroup.MarginLayoutParams;
+import android.os.Build;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
@@ -27,7 +27,9 @@ import org.json.JSONObject;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -42,16 +44,19 @@ public final class DraftActivity extends Activity {
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private ScreenUi ui;
-    private LinearLayout summary, followUpContent, draftContent, transcriptCard, transcriptPanel, emptyFields;
+    private LinearLayout header, footer, summary, tabs, followUpContent, draftContent, transcriptCard;
     private TextView status, stale, rawText, duration;
     private EditText checkedText;
-    private Button generate, open, save, transcriptToggle, modelChoice;
+    private Button generate, open, save, saveCopy, reviewText, backToDraft, refreshDraft, modelChoice;
+    private Button allFields, followUpsTab;
     private ProgressBar spinner;
     private List<Button> fieldEdits = new ArrayList<>();
     private String transcript;
     private JSONObject report;
     private DraftScreenState recovery;
-    private boolean busy;
+    private boolean busy, reviewingText, showingFollowUps, retryGeneration;
+    private int headerStep = -1;
+    private int clarificationCount;
 
     static Intent newDraft(Context context, String transcript, String checkedText, String modelId)
             throws IOException, JSONException {
@@ -72,30 +77,39 @@ public final class DraftActivity extends Activity {
         String savedId = state == null ? getIntent().getStringExtra(SCREEN_ID) : state.getString(SCREEN_ID);
         recovery = new DraftScreenState(this, savedId);
         ui = new ScreenUi(this);
-        LinearLayout page = ui.page();
-        ui.back(page, this::onBackPressed);
-        ui.heading(page, getString(R.string.draft_title), 34, 12);
-
-        LinearLayout overview = ui.card(page, 16);
-        summary = ui.column();
-        ui.add(overview, summary, 0);
-        summary.setVisibility(View.GONE);
-        status = ui.text(overview, "", 15, false, R.color.ui_muted, 0);
+        header = ui.column();
+        footer = ui.column();
+        LinearLayout page = ui.guidedPage(header, footer);
+        backToDraft = ui.button(page, getString(R.string.draft_back_to_fields), R.drawable.ui_back, QUIET, 0);
+        backToDraft.setOnClickListener(v -> {
+            if (report != null) showText(false);
+            else onBackPressed();
+        });
+        reviewText = ui.button(page, getString(R.string.draft_review_text), R.drawable.ui_back, QUIET, 0);
+        reviewText.setOnClickListener(v -> showText(true));
+        status = ui.text(page, "", 15, false, R.color.ui_muted, 0);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        spinner = ui.progress(overview, true, 8);
-        stale = ui.text(overview, getString(R.string.draft_stale), 15, true, R.color.ui_warning, 8);
+        spinner = ui.progress(page, true, 8);
+        summary = ui.column();
+        ui.add(page, summary, 8);
+        stale = ui.text(page, getString(R.string.draft_stale), 15, true, R.color.ui_warning, 8);
         ui.badge(stale, 0, R.color.ui_warning, R.color.ui_warning_surface);
         stale.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         stale.setVisibility(View.GONE);
-        save = ui.button(overview, getString(R.string.session_save), R.drawable.ui_save, PRIMARY, 12);
-        save.setOnClickListener(view -> selectFile(SAVE_SESSION));
+        LinearLayout actions = ui.column();
+        String actionsLabel = getString(R.string.draft_actions);
+        ui.disclosure(page, actionsLabel, getString(R.string.draft_hide_panel, actionsLabel), actions, 12, savedId == null);
+        tabs = new LinearLayout(this);
+        ui.add(page, tabs, 12);
+        allFields = tab(R.string.draft_fields, false);
+        followUpsTab = tab(R.string.draft_follow_ups, true);
         followUpContent = ui.column();
         ui.add(page, followUpContent, 0);
+        draftContent = ui.column();
+        ui.add(page, draftContent, 0);
         transcriptCard = ui.column();
         ui.add(page, transcriptCard, 12);
         addTranscripts(transcriptCard);
-        LinearLayout actions = ui.column();
-        ui.disclosure(page, getString(R.string.draft_actions), getString(R.string.draft_actions), actions, 8, savedId == null);
         if (TrialModels.enabled(this)) {
             modelChoice = ui.button(actions, TrialModels.choiceLabel(this), R.drawable.ui_tools, SECONDARY, 8);
             modelChoice.setOnClickListener(view -> TrialModels.choose(this, id -> {
@@ -103,19 +117,31 @@ public final class DraftActivity extends Activity {
                 if (transcript != null) DraftModelRuntime.prepare(this, id);
             }));
         }
-        generate = ui.button(actions, getString(R.string.draft_generate), R.drawable.ui_arrow, PRIMARY, 8);
-        generate.setOnClickListener(view -> requestGeneration(TrialModels.selected(this)));
+        saveCopy = ui.button(actions, getString(R.string.session_save), R.drawable.ui_save, SECONDARY, 8);
+        saveCopy.setOnClickListener(view -> selectFile(SAVE_SESSION));
         open = ui.button(actions, getString(R.string.session_open), R.drawable.ui_folder, SECONDARY, 8);
         open.setOnClickListener(view -> selectFile(OPEN_SESSION));
         duration = ui.text(actions, "", 14, false, R.color.ui_muted, 8);
         duration.setVisibility(View.GONE);
-        draftContent = ui.column();
-        ui.add(page, draftContent, 0);
+        footer.setPadding(ui.dp(20), 0, ui.dp(20), ui.dp(8));
+        ui.divider(footer);
+        save = ui.button(footer, getString(R.string.audio_save_session), R.drawable.ui_save, PRIMARY, 8);
+        save.setOnClickListener(view -> selectFile(SAVE_SESSION));
+        generate = ui.button(footer, getString(R.string.draft_generate), R.drawable.ui_arrow, PRIMARY, 8);
+        generate.setOnClickListener(view -> requestGeneration(TrialModels.selected(this)));
+        refreshDraft = ui.button(footer, getString(R.string.draft_update), R.drawable.ui_arrow, PRIMARY, 8);
+        refreshDraft.setOnClickListener(v -> showText(true));
         updateControls();
 
         try {
             if (savedId != null) {
                 showSession(recovery.read());
+                if (state != null) {
+                    reviewingText = state.getBoolean("reviewing_text");
+                    showingFollowUps = state.getBoolean("showing_follow_ups");
+                    retryGeneration = state.getBoolean("retry_generation") || state.getBoolean("busy") && report == null;
+                    updateControls();
+                }
                 if (state == null && getIntent().hasExtra(INITIAL_MODEL)) {
                     requestGeneration(getIntent().getStringExtra(INITIAL_MODEL));
                 } else if (state == null) {
@@ -130,11 +156,36 @@ public final class DraftActivity extends Activity {
         }
     }
 
+    private Button tab(int label, boolean followUps) {
+        Button button = ui.button(tabs, getString(label), 0, SECONDARY, 0);
+        LinearLayout.LayoutParams placement = new LinearLayout.LayoutParams(0, -2, 1);
+        if (followUps) placement.setMarginStart(ui.dp(6));
+        button.setLayoutParams(placement);
+        button.setOnClickListener(v -> {
+            showingFollowUps = followUps;
+            updateControls();
+        });
+        return button;
+    }
+
+    private void labelTab(Button button, String title, boolean selected) {
+        button.setText(selected ? getString(R.string.draft_selected_tab, title) : title);
+        if (Build.VERSION.SDK_INT >= 30) button.setStateDescription(selected ? getString(R.string.draft_tab_selected) : null);
+        button.setSelected(selected);
+    }
+
+    private void showText(boolean show) {
+        if (busy) return;
+        reviewingText = show;
+        updateControls();
+        ui.scrollToTop();
+    }
+
     private void requestGeneration(String modelId) {
         if (busy || transcript == null) return;
         String text = checkedText.getText().toString();
         if (text.trim().isEmpty()) {
-            if (transcriptPanel.getVisibility() != View.VISIBLE) transcriptToggle.performClick();
+            showText(true);
             checkedText.setError(getString(R.string.draft_empty_text));
             checkedText.requestFocus();
             ui.scrollTo(checkedText);
@@ -154,6 +205,8 @@ public final class DraftActivity extends Activity {
     }
 
     private void generate(String text, String modelId) {
+        reviewingText = true;
+        retryGeneration = false;
         setBusy(true);
         status.setText(R.string.draft_prepare);
         ui.scrollTo(status);
@@ -164,8 +217,11 @@ public final class DraftActivity extends Activity {
                 post(() -> {
                     try {
                         showDraft(outcome);
+                        reviewingText = false;
+                        showingFollowUps = false;
                         status.setText(R.string.draft_generated);
                         setBusy(false);
+                        ui.scrollToTop();
                     } catch (JSONException error) {
                         generationFailed(error);
                     }
@@ -180,24 +236,17 @@ public final class DraftActivity extends Activity {
         LinearLayout panel = ui.column();
         LinearLayout summaryContent = ui.column();
         LinearLayout followUps = ui.column();
-        LinearLayout unfilled = ui.column();
         List<Button> edits = new ArrayList<>();
         String elapsed = "";
+        int pending = 0;
         if (outcome != null) {
             JSONObject draft = outcome.getJSONObject("draft");
             JSONObject review = outcome.getJSONObject("review");
             JSONObject values = draft.getJSONObject("fields");
             JSONObject statusLabels = outcome.getJSONObject("status_labels");
             JSONArray fields = outcome.getJSONArray("fields");
-            ui.text(summaryContent, outcome.getString("title"), 16, false, R.color.ui_ink, 0);
-            int filled = review.getInt("filled");
-            int percentage = fields.length() == 0 ? 0 : Math.round(filled * 100f / fields.length());
-            ui.text(summaryContent, getString(R.string.draft_completion), 14, true, R.color.ui_muted, 12);
-            TextView percentageLabel = ui.text(summaryContent, getString(R.string.draft_percentage, percentage),
-                34, true, R.color.ui_positive, 0);
-            percentageLabel.setContentDescription(getString(R.string.draft_progress_description, percentage));
-            ui.progress(summaryContent, false, 4).setProgress(percentage);
-            ui.text(summaryContent, getString(R.string.draft_ready, filled, fields.length()), 15, false, R.color.ui_muted, 4);
+            ui.text(summaryContent, getString(R.string.draft_ready, review.getInt("filled"), fields.length()),
+                17, true, R.color.ui_ink, 0);
             if (outcome.has("draft_ms")) {
                 elapsed = getString(R.string.draft_duration, outcome.getLong("draft_ms") / 1000.0);
                 if (outcome.has("preload_state")) {
@@ -209,103 +258,88 @@ public final class DraftActivity extends Activity {
                         blocks.getJSONObject(0).getLong("first_token_after_load_ms") / 1000.0, generationMs / 1000.0);
                 }
             }
-            showReview(followUps, review, fields, values);
 
-            ui.heading(panel, getString(R.string.draft_fields), 22, 20);
-            int emptyCount = 0;
+            Map<String, LinearLayout> notes = followUpNotes(review);
             for (int i = 0; i < fields.length(); i++) {
                 JSONObject field = fields.getJSONObject(i);
-                JSONObject item = values.getJSONObject(field.getString("key"));
-                boolean isEmpty = item.getString("value").isEmpty() && item.getJSONArray("evidence").length() == 0;
-                if (isEmpty) emptyCount++;
-                edits.add(showField(isEmpty ? unfilled : panel, field, item, statusLabels));
+                String key = field.getString("key");
+                JSONObject item = values.getJSONObject(key);
+                LinearLayout guidance = notes.remove(key);
+                edits.add(showField(panel, field, item, statusLabels, null));
+                if (guidance != null || item.getString("value").isEmpty() || "review".equals(item.getString("status"))) {
+                    edits.add(showField(followUps, field, item, statusLabels, guidance));
+                    pending++;
+                }
             }
-            if (emptyCount > 0) {
-                String label = getString(R.string.draft_empty_fields, emptyCount);
-                boolean wasExpanded = emptyFields != null && emptyFields.getVisibility() == View.VISIBLE;
-                ui.disclosure(panel, label, getString(R.string.draft_hide_panel, label), unfilled, 12, wasExpanded);
+            for (LinearLayout extra : notes.values()) {
+                ui.add(followUps, extra, 10);
+                pending++;
             }
+            if (pending == 0) ui.text(followUps, getString(R.string.draft_no_follow_ups), 16, false, R.color.ui_muted, 12);
         }
+        clarificationCount = pending;
         summary.removeAllViews();
         ui.add(summary, summaryContent, 0);
-        summary.setVisibility(outcome == null ? View.GONE : View.VISIBLE);
-        MarginLayoutParams statusLayout = (MarginLayoutParams) status.getLayoutParams();
-        statusLayout.topMargin = ui.dp(outcome == null ? 0 : 8);
-        status.setLayoutParams(statusLayout);
         duration.setText(elapsed);
         duration.setVisibility(elapsed.isEmpty() ? View.GONE : View.VISIBLE);
         followUpContent.removeAllViews();
         ui.add(followUpContent, followUps, 0);
         draftContent.removeAllViews();
         ui.add(draftContent, panel, 0);
-        emptyFields = outcome == null ? null : unfilled;
         fieldEdits = edits;
         report = outcome;
         updateFreshness();
         updateControls();
     }
 
-    private void showReview(LinearLayout panel, JSONObject review, JSONArray fields, JSONObject values) throws JSONException {
-        LinearLayout followUps = ui.column();
-        int conflicts = 0;
-        for (int i = 0; i < fields.length(); i++) {
-            JSONObject field = fields.getJSONObject(i);
-            JSONObject item = values.getJSONObject(field.getString("key"));
-            if (item.getString("status").equals("review")) {
-                if (conflicts++ == 0) ui.heading(followUps, getString(R.string.draft_review_conflicts), 18, 12);
-                LinearLayout conflict = ui.card(followUps, 8);
-                ui.heading(conflict, field.getString("label"), 16, 0);
-                showEvidence(conflict, item.getJSONArray("evidence"));
-            }
-        }
+    private Map<String, LinearLayout> followUpNotes(JSONObject review) throws JSONException {
+        Map<String, LinearLayout> notes = new LinkedHashMap<>();
         Set<String> represented = new HashSet<>();
-        int count = conflicts;
         JSONArray questions = review.getJSONArray("questions");
         for (int i = 0; i < questions.length(); i++) {
             JSONObject question = questions.getJSONObject(i);
             String followUp = question.getString("follow_up");
             if (followUp.isEmpty()) continue;
-            represented.add(question.getString("field_key") + "\n" + followUp);
-            LinearLayout row = ui.card(followUps, 8);
-            ui.text(row, question.getString("status"), 14, true, R.color.ui_warning, 0);
+            String key = question.getString("field_key");
+            represented.add(key + "\n" + followUp);
+            LinearLayout row = notes.computeIfAbsent(key, id -> ui.column());
+            ui.text(row, question.getString("status"), 14, true, R.color.ui_warning, 8);
             ui.text(row, followUp, 16, false, R.color.ui_ink, 4);
             showQuote(row, R.string.draft_question, question.getString("asked"));
             showQuote(row, R.string.draft_answer, question.getString("answer"));
-            count++;
         }
-        JSONArray notes = review.getJSONArray("follow_ups");
-        for (int i = 0; i < notes.length(); i++) {
-            JSONObject note = notes.getJSONObject(i);
+        JSONArray followUps = review.getJSONArray("follow_ups");
+        for (int i = 0; i < followUps.length(); i++) {
+            JSONObject note = followUps.getJSONObject(i);
+            String key = note.getString("field_key");
             String prompt = note.getString("text");
-            if (represented.contains(note.getString("field_key") + "\n" + prompt)) continue;
-            LinearLayout row = ui.card(followUps, 8);
-            ui.text(row, note.getString("recipient"), 14, true, R.color.ui_muted, 0);
+            if (represented.contains(key + "\n" + prompt)) continue;
+            LinearLayout row = notes.computeIfAbsent(key, id -> ui.column());
+            ui.text(row, note.getString("recipient"), 14, true, R.color.ui_muted, 8);
             ui.text(row, prompt, 16, false, R.color.ui_ink, 4);
-            count++;
         }
-        if (count != 0) disclosure(panel, getString(R.string.draft_review, count), followUps, 12);
+        return notes;
     }
 
     private void addTranscripts(LinearLayout parent) {
-        transcriptPanel = ui.column();
-        LinearLayout transcripts = ui.card(transcriptPanel, 8);
-        TextView checkedLabel = ui.heading(transcripts, getString(R.string.draft_verified_text), 18, 0);
-        checkedText = ui.editor(4);
+        TextView checkedLabel = ui.heading(parent, getString(R.string.draft_verified_text), 18, 0);
+        ui.text(parent, getString(R.string.main_review_hint), 15, false, R.color.ui_muted, 4);
+        checkedText = ui.editor(7);
+        checkedText.setMaxLines(10);
         checkedText.setId(View.generateViewId());
         checkedLabel.setLabelFor(checkedText.getId());
         checkedText.setSaveEnabled(false);
         checkedText.setHint(R.string.main_review_edit_hint);
-        ui.add(transcripts, checkedText, 8);
-        ui.heading(transcripts, getString(R.string.draft_raw_text), 18, 16);
-        rawText = ui.text(transcripts, "", 16, false, R.color.ui_muted, 4);
+        ui.add(parent, checkedText, 8);
+        LinearLayout raw = ui.column();
+        rawText = ui.text(raw, "", 16, false, R.color.ui_muted, 8);
         rawText.setTextIsSelectable(true);
         checkedText.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) { updateFreshness(); }
             @Override public void afterTextChanged(Editable value) { }
         });
-        String label = getString(R.string.draft_texts);
-        transcriptToggle = ui.disclosure(parent, label, getString(R.string.draft_hide_panel, label), transcriptPanel, 0);
+        disclosure(parent, getString(R.string.draft_raw_text), raw, 12);
     }
 
     private void showSession(JSONObject session) throws JSONException {
@@ -315,22 +349,28 @@ public final class DraftActivity extends Activity {
         transcript = raw;
         rawText.setText(raw);
         checkedText.setText(text);
+        reviewingText = showingFollowUps = retryGeneration = false;
         updateControls();
     }
 
     private void updateFreshness() {
-        boolean current = report == null || report.optJSONObject("draft").optString("source_text")
-            .contentEquals(checkedText.getText());
-        stale.setVisibility(current ? View.GONE : View.VISIBLE);
+        stale.setVisibility(report != null && !reviewingText && isStale() ? View.VISIBLE : View.GONE);
     }
 
-    private Button showField(LinearLayout panel, JSONObject field, JSONObject item, JSONObject statusLabels)
+    private boolean isStale() {
+        return report != null && !report.optJSONObject("draft").optString("source_text").contentEquals(checkedText.getText());
+    }
+
+    private Button showField(LinearLayout panel, JSONObject field, JSONObject item, JSONObject statusLabels,
+                             LinearLayout guidance)
             throws JSONException {
-        LinearLayout row = ui.card(panel, 8);
+        LinearLayout row = ui.column();
+        ui.add(panel, row, 12);
+        ui.divider(row);
         String label = field.getString("label");
         String key = field.getString("key");
         String unit = field.getString("unit");
-        ui.heading(row, label, 18, 0);
+        ui.heading(row, label, 18, 10);
         String value = item.getString("value");
         if (!value.isEmpty()) {
             ui.text(row, unit.isEmpty() ? value : getString(R.string.draft_value_with_unit, value, unit),
@@ -347,9 +387,11 @@ public final class DraftActivity extends Activity {
             showEvidence(quotes, evidence);
             ui.disclosure(row, getString(R.string.draft_quotes), getString(R.string.draft_hide_quotes), quotes, 12);
         }
-        Button edit = ui.button(row, getString(R.string.draft_edit), R.drawable.ui_edit, QUIET, 8);
+        if (guidance != null) ui.add(row, guidance, 4);
+        Button edit = ui.button(row, getString(value.isEmpty() ? R.string.draft_enter_value : R.string.draft_edit),
+            R.drawable.ui_edit, QUIET, 8);
         edit.setTag(key);
-        edit.setContentDescription(getString(R.string.draft_edit_field, label));
+        edit.setContentDescription(getString(value.isEmpty() ? R.string.draft_enter_field : R.string.draft_edit_field, label));
         edit.setOnClickListener(view -> editField(key, label, unit, value));
         return edit;
     }
@@ -382,7 +424,7 @@ public final class DraftActivity extends Activity {
                 showDraft(edited);
                 dialog.dismiss();
                 for (Button edit : fieldEdits) {
-                    if (key.equals(edit.getTag())) {
+                    if (key.equals(edit.getTag()) && edit.isShown()) {
                         if (edit.isInTouchMode()) ui.scrollTo(edit);
                         else edit.requestFocus();
                         break;
@@ -432,26 +474,50 @@ public final class DraftActivity extends Activity {
 
     private void updateControls() {
         boolean canEdit = !busy && transcript != null;
+        boolean textStep = transcript != null && (reviewingText || report == null);
+        boolean draftStep = report != null && !textStep;
+        boolean outdated = isStale();
+        int step = transcript == null ? 0 : textStep ? 2 : 3;
+        if (step != headerStep) {
+            ui.audioHeader(header, step == 0 ? R.string.session_open : textStep ? R.string.main_review : R.string.draft_title, step);
+            headerStep = step;
+        }
+        backToDraft.setText(report != null ? R.string.draft_back_to_fields : R.string.ui_back);
+        backToDraft.setVisibility(!draftStep && !busy ? View.VISIBLE : View.GONE);
+        reviewText.setVisibility(draftStep && !busy ? View.VISIBLE : View.GONE);
+        summary.setVisibility(draftStep ? View.VISIBLE : View.GONE);
+        tabs.setVisibility(draftStep ? View.VISIBLE : View.GONE);
+        allFields.setEnabled(!busy);
+        followUpsTab.setEnabled(!busy);
+        labelTab(allFields, getString(R.string.draft_fields), !showingFollowUps);
+        labelTab(followUpsTab, getString(R.string.draft_review, clarificationCount), showingFollowUps);
+        draftContent.setVisibility(draftStep && !showingFollowUps ? View.VISIBLE : View.GONE);
+        followUpContent.setVisibility(draftStep && showingFollowUps ? View.VISIBLE : View.GONE);
         open.setEnabled(!busy);
-        save.setVisibility(transcript == null ? View.GONE : View.VISIBLE);
-        save.setEnabled(canEdit);
-        ui.styleButton(save, R.drawable.ui_save, report == null ? SECONDARY : PRIMARY);
-        generate.setVisibility(transcript == null ? View.GONE : View.VISIBLE);
-        generate.setEnabled(canEdit);
+        saveCopy.setVisibility(transcript != null && (textStep || outdated) ? View.VISIBLE : View.GONE);
+        saveCopy.setEnabled(canEdit);
+        save.setVisibility(draftStep && !outdated && !busy ? View.VISIBLE : View.GONE);
+        refreshDraft.setVisibility(draftStep && outdated && !busy ? View.VISIBLE : View.GONE);
+        generate.setVisibility(textStep && !busy ? View.VISIBLE : View.GONE);
+        footer.setVisibility(canEdit ? View.VISIBLE : View.GONE);
         if (modelChoice != null) {
             modelChoice.setVisibility(transcript == null ? View.GONE : View.VISIBLE);
             modelChoice.setEnabled(canEdit);
         }
-        generate.setText(report == null ? R.string.draft_generate : R.string.draft_regenerate);
-        ui.styleButton(generate, R.drawable.ui_arrow, report == null ? PRIMARY : SECONDARY);
-        transcriptCard.setVisibility(transcript == null ? View.GONE : View.VISIBLE);
+        generate.setText(retryGeneration ? R.string.draft_retry
+            : report == null ? R.string.draft_generate : R.string.draft_regenerate);
+        transcriptCard.setVisibility(textStep ? View.VISIBLE : View.GONE);
         checkedText.setEnabled(canEdit);
         for (Button edit : fieldEdits) edit.setEnabled(canEdit);
+        updateFreshness();
     }
 
     private void generationFailed(Throwable error) {
+        Log.e("DraftActivity", "Could not generate draft", error);
+        retryGeneration = true;
         setBusy(false);
-        status.setText(getString(R.string.draft_failed, error.getMessage()));
+        status.setText(R.string.draft_retry_failed);
+        ui.scrollToTop();
     }
 
     private void selectFile(int request) {
@@ -538,6 +604,7 @@ public final class DraftActivity extends Activity {
 
     @Override public void onBackPressed() {
         if (busy) Toast.makeText(this, R.string.qwen_wait, Toast.LENGTH_SHORT).show();
+        else if (reviewingText && report != null) showText(false);
         else super.onBackPressed();
     }
 
@@ -551,6 +618,9 @@ public final class DraftActivity extends Activity {
             }
         }
         state.putBoolean("busy", busy);
+        state.putBoolean("reviewing_text", reviewingText);
+        state.putBoolean("showing_follow_ups", showingFollowUps);
+        state.putBoolean("retry_generation", retryGeneration);
         super.onSaveInstanceState(state);
     }
 

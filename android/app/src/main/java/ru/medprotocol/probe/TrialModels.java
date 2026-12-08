@@ -67,13 +67,12 @@ final class TrialModels {
     }
 
     static boolean canGenerate(Activity activity, String id) {
-        if (!enabled(activity)) return true;
         try {
             QwenModel model = new QwenModel(activity, id);
             if (model.isReady()) return true;
             new AlertDialog.Builder(activity)
                 .setTitle(R.string.trial_model_title)
-                .setMessage(activity.getString(R.string.qwen_select_model, model.filename()))
+                .setMessage(activity.getString(R.string.draft_model_import_hint, model.filename()))
                 .setPositiveButton(R.string.qwen_import, (dialog, button) ->
                     activity.startActivity(new Intent(activity, QwenActivity.class)
                         .putExtra(QwenActivity.IMPORT_MODEL, true)))

@@ -2,6 +2,7 @@ package ru.medprotocol.probe;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
@@ -19,18 +20,22 @@ import java.util.concurrent.*;
 import static ru.medprotocol.probe.ScreenUi.Action.*;
 
 public final class MainActivity extends Activity {
+    private enum Step { HOME, AUDIO, TEXT }
+
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private ScreenUi ui;
-    private LinearLayout review;
-    private TextView status, sourceLabel, transcript, measurements, toolsStatus, sourceFormat, reviewWarning;
+    private LinearLayout header, home, audio, review, footer;
+    private TextView status, sourceLabel, transcript, measurements, toolsStatus, reviewWarning, reviewStatus;
     private EditText checkedText;
-    private Button record, choose, run, save, qwen, draft, openSession, resumeText, modelChoice, checklist;
+    private Button record, stop, choose, run, save, qwen, draft, resumeText, modelChoice;
+    private Button audioBack, reviewBack;
     private ProgressBar spinner;
     private File source;
     private JSONObject result;
     private volatile boolean recording, busy;
     private boolean preloadForReview, resumed;
     private MicrophoneRecording microphone;
+    private Step step = Step.HOME;
 
     private void message(String value) {
         runOnUiThread(() -> {
@@ -42,68 +47,84 @@ public final class MainActivity extends Activity {
     private void controls() {
         boolean idle = !busy && !recording;
         boolean canReview = idle && result != null;
-        choose.setEnabled(idle);
-        run.setVisibility(source != null && !recording ? View.VISIBLE : View.GONE);
-        run.setEnabled(idle && source != null);
-        ui.styleButton(run, R.drawable.ui_arrow, result == null ? PRIMARY : SECONDARY);
-        record.setEnabled(!busy || recording);
-        record.setText(recording ? R.string.main_stop : R.string.main_record);
-        ui.styleButton(record, recording ? R.drawable.ui_stop : R.drawable.ui_microphone,
-            recording ? DANGER : source == null && result == null ? PRIMARY : SECONDARY);
+        choose.setVisibility(idle ? View.VISIBLE : View.GONE);
+        record.setVisibility(idle ? View.VISIBLE : View.GONE);
+        run.setVisibility(step == Step.AUDIO && idle && source != null ? View.VISIBLE : View.GONE);
+        stop.setVisibility(step == Step.AUDIO && recording ? View.VISIBLE : View.GONE);
+        draft.setVisibility(step == Step.TEXT && canReview ? View.VISIBLE : View.GONE);
+        footer.setVisibility(run.getVisibility() == View.VISIBLE || stop.getVisibility() == View.VISIBLE
+            || draft.getVisibility() == View.VISIBLE ? View.VISIBLE : View.GONE);
         save.setVisibility(canReview ? View.VISIBLE : View.GONE);
         measurements.setVisibility(canReview ? View.VISIBLE : View.GONE);
-        sourceFormat.setText(R.string.main_audio_format);
         resumeText.setVisibility(canReview ? View.VISIBLE : View.GONE);
-        review.setVisibility(result == null ? View.GONE : View.VISIBLE);
+        sourceLabel.setVisibility(source != null || recording ? View.VISIBLE : View.GONE);
         qwen.setEnabled(idle);
-        openSession.setEnabled(idle);
-        checklist.setEnabled(idle);
-        draft.setEnabled(canReview);
+        audioBack.setEnabled(idle);
+        reviewBack.setEnabled(idle);
         if (modelChoice != null) modelChoice.setEnabled(canReview);
         checkedText.setEnabled(canReview);
         spinner.setVisibility(busy ? View.VISIBLE : View.GONE);
     }
-    private void clearResult() {
-        preloadForReview = false;
-        DraftModelRuntime.clear(this);
-        result = null;
-        transcript.setText("");
-        checkedText.setText("");
-        toolsStatus.setVisibility(View.GONE);
+
+    private void show(Step next) {
+        step = next;
+        home.setVisibility(next == Step.HOME ? View.VISIBLE : View.GONE);
+        audio.setVisibility(next == Step.AUDIO ? View.VISIBLE : View.GONE);
+        review.setVisibility(next == Step.TEXT ? View.VISIBLE : View.GONE);
+        int title = switch (next) {
+            case HOME -> R.string.inspection_title;
+            case AUDIO -> R.string.main_audio;
+            case TEXT -> R.string.main_review;
+        };
+        ui.audioHeader(header, title, next.ordinal());
+        controls();
+        ui.scrollToTop();
     }
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         ui = new ScreenUi(this);
-        LinearLayout page = ui.page();
-        ui.brand(page, getString(R.string.app_name));
-        ui.heading(page, getString(R.string.inspection_title), 34, 24);
-        checklist = ui.button(page, getString(R.string.checklist_open), R.drawable.ui_clipboard, PRIMARY, 16);
-        checklist.setOnClickListener(v -> startActivity(new Intent(this, ChecklistActivity.class)));
-        ui.text(page, getString(R.string.main_intro), 16, false, R.color.ui_muted, 4);
+        header = ui.column();
+        footer = ui.column();
+        LinearLayout page = ui.guidedPage(header, footer);
+        home = ui.column();
+        ui.add(page, home, 0);
+        ui.divider(home);
+        ui.choice(home, R.string.audio_workflow, R.string.home_audio_description, () -> show(Step.AUDIO));
+        ui.divider(home);
+        ui.choice(home, R.string.checklist_open, R.string.home_checklist_description,
+            () -> startActivity(new Intent(this, ChecklistActivity.class)));
+        ui.divider(home);
+        Button openSession = ui.button(home, getString(R.string.audio_open_saved), R.drawable.ui_folder, QUIET, 16);
+        openSession.setOnClickListener(v -> startActivity(new Intent(this, DraftActivity.class)));
 
-        LinearLayout audio = ui.card(page, 20);
-        ui.heading(audio, getString(R.string.main_audio), 22, 0);
+        audio = ui.column();
+        ui.add(page, audio, 0);
+        audioBack = ui.button(audio, getString(R.string.audio_home), R.drawable.ui_back, QUIET, 0);
+        audioBack.setOnClickListener(v -> show(Step.HOME));
+        ui.heading(audio, getString(R.string.audio_add_dialog), 21, 12);
+        ui.text(audio, getString(R.string.main_audio_format), 15, false, R.color.ui_muted, 4);
         sourceLabel = ui.text(audio, getString(R.string.main_audio_empty), 16, true, R.color.ui_primary, 12);
         ui.badge(sourceLabel, R.drawable.ui_sound, R.color.ui_primary, R.color.ui_soft);
-        sourceFormat = ui.text(audio, "", 14, false, R.color.ui_muted, 8);
         spinner = ui.progress(audio, true, 8);
         status = ui.text(audio, "", 15, false, R.color.ui_muted, 8);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         status.setVisibility(View.GONE);
-        resumeText = ui.button(audio, getString(R.string.main_resume_text), R.drawable.ui_arrow, PRIMARY, 16);
-        run = ui.button(audio, getString(R.string.main_recognize), R.drawable.ui_arrow, PRIMARY, 12);
-        record = ui.button(audio, getString(R.string.main_record), R.drawable.ui_microphone, PRIMARY, 12);
+        record = ui.button(audio, getString(R.string.main_record), R.drawable.ui_microphone, SECONDARY, 12);
         choose = ui.button(audio, getString(R.string.main_choose), R.drawable.ui_folder, SECONDARY, 8);
+        resumeText = ui.button(audio, getString(R.string.main_resume_text), 0, QUIET, 8);
 
-        review = ui.card(page, 16);
-        ui.heading(review, getString(R.string.main_review), 22, 0);
-        ui.text(review, getString(R.string.main_review_hint), 16, false, R.color.ui_muted, 4);
+        review = ui.column();
+        ui.add(page, review, 0);
+        reviewBack = ui.button(review, getString(R.string.audio_to_source), R.drawable.ui_back, QUIET, 0);
+        reviewBack.setOnClickListener(v -> show(Step.AUDIO));
         reviewWarning = ui.text(review, getString(R.string.main_result_punctuation_error), 15, false, R.color.ui_warning, 8);
         ui.badge(reviewWarning, 0, R.color.ui_warning, R.color.ui_warning_surface);
         reviewWarning.setVisibility(View.GONE);
         TextView checkedLabel = ui.heading(review, getString(R.string.draft_verified_text), 16, 16);
-        checkedText = ui.editor(4);
+        ui.text(review, getString(R.string.main_review_hint), 15, false, R.color.ui_muted, 4);
+        checkedText = ui.editor(7);
+        checkedText.setMaxLines(10);
         checkedText.setHint(R.string.main_review_edit_hint);
         checkedText.setId(View.generateViewId());
         checkedLabel.setLabelFor(checkedText.getId());
@@ -112,6 +133,9 @@ public final class MainActivity extends Activity {
         transcript = ui.text(raw, "", 16, false, R.color.ui_ink, 8);
         transcript.setTextIsSelectable(true);
         disclosure(review, R.string.draft_raw_text, raw, 12);
+        reviewStatus = ui.text(review, "", 15, false, R.color.ui_warning, 8);
+        reviewStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        reviewStatus.setVisibility(View.GONE);
         if (TrialModels.enabled(this)) {
             modelChoice = ui.button(review, TrialModels.choiceLabel(this), R.drawable.ui_tools, SECONDARY, 12);
             modelChoice.setOnClickListener(view -> TrialModels.choose(this, id -> {
@@ -120,11 +144,6 @@ public final class MainActivity extends Activity {
                 prepareForReview();
             }));
         }
-        draft = ui.button(review, getString(R.string.draft_generate), R.drawable.ui_arrow, PRIMARY, 16);
-
-        openSession = ui.button(page, getString(R.string.session_open), R.drawable.ui_folder, SECONDARY, 16);
-        TextView offline = ui.text(page, getString(R.string.main_offline), 14, true, R.color.ui_positive, 16);
-        ui.badge(offline, R.drawable.ui_shield, R.color.ui_positive, R.color.ui_positive_surface);
         LinearLayout tools = ui.column();
         qwen = ui.button(tools, getString(R.string.qwen_open), R.drawable.ui_tools, QUIET, 8);
         save = ui.button(tools, getString(R.string.main_save_result), R.drawable.ui_save, SECONDARY, 8);
@@ -132,28 +151,35 @@ public final class MainActivity extends Activity {
         toolsStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         toolsStatus.setVisibility(View.GONE);
         measurements = ui.text(tools, "", 14, false, R.color.ui_muted, 8);
-        disclosure(page, R.string.main_tools, tools, 12);
+        disclosure(audio, R.string.main_tools, tools, 12);
+        footer.setPadding(ui.dp(20), 0, ui.dp(20), ui.dp(8));
+        ui.divider(footer);
+        run = ui.button(footer, getString(R.string.main_recognize), R.drawable.ui_arrow, PRIMARY, 8);
+        stop = ui.button(footer, getString(R.string.main_stop), R.drawable.ui_stop, PRIMARY, 8);
+        stop.setOnClickListener(v -> stopRecording());
+        draft = ui.button(footer, getString(R.string.draft_generate), R.drawable.ui_arrow, PRIMARY, 8);
         File previous = new File(getFilesDir(), "last-result.json");
         if (previous.isFile()) {
             try {
                 showResult(new JSONObject(new String(Files.readAllBytes(previous.toPath()), StandardCharsets.UTF_8)));
                 message(getString(R.string.main_result_restored));
             }
-            catch (Exception e) { message("Предыдущий результат не прочитан: " + e.getMessage()); }
+            catch (Exception e) {
+                android.util.Log.w("GigaAmProbe", "Previous transcript could not be opened", e);
+                message(getString(R.string.audio_restore_failed));
+            }
         }
         choose.setOnClickListener(v -> {
             Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);
             startActivityForResult(intent, 10);
         });
         record.setOnClickListener(v -> {
-            if (recording) { stopRecording(); return; }
             if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
                 requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, 20);
             else startRecording();
         });
-        run.setOnClickListener(v -> recognize());
-        resumeText.setOnClickListener(v -> ui.scrollTo(review));
-        openSession.setOnClickListener(v -> startActivity(new Intent(this, DraftActivity.class)));
+        run.setOnClickListener(v -> requestRecognition());
+        resumeText.setOnClickListener(v -> show(Step.TEXT));
         qwen.setOnClickListener(v -> startActivity(new Intent(this, QwenActivity.class)
             .putExtra(QwenActivity.VERIFIED_TEXT, checkedText.getText().toString())));
         draft.setOnClickListener(v -> openDraft());
@@ -161,12 +187,24 @@ public final class MainActivity extends Activity {
             Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/json").addCategory(Intent.CATEGORY_OPENABLE)
                 .putExtra(Intent.EXTRA_TITLE, "gigaam-android-result.json"); startActivityForResult(intent, 11);
         });
-        controls();
+        Step restored = state == null ? Step.HOME : Step.valueOf(state.getString("audio_step", Step.HOME.name()));
+        if (state != null) {
+            String savedSource = state.getString("audio_source");
+            if (savedSource != null) {
+                File restoredSource = new File(getFilesDir(), savedSource);
+                if (restoredSource.isFile()) {
+                    source = restoredSource;
+                    sourceLabel.setText(state.getString("audio_label"));
+                }
+            }
+        }
+        show(restored == Step.TEXT && result == null ? Step.AUDIO : restored);
         boolean debug = (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
         if (debug && getIntent().getBooleanExtra(QwenActivity.RUN_CONTROL, false)) {
             startActivity(new Intent(this, QwenActivity.class).putExtra(QwenActivity.RUN_CONTROL, true));
         } else if (debug && getIntent().getBooleanExtra("run_control", false)) {
             // Control files are supplied into the debug application's private directory via adb run-as.
+            show(Step.AUDIO);
             source = new File(getFilesDir(), "control.wav");
             sourceLabel.setText(R.string.main_control_audio);
             if (source.isFile()) recognize();
@@ -193,7 +231,10 @@ public final class MainActivity extends Activity {
             startActivity(DraftActivity.newDraft(this, result.getString("transcript"), verifiedText, modelId));
             preloadForReview = false;
         } catch (IOException | org.json.JSONException failure) {
-            error(failure);
+            android.util.Log.e("GigaAmProbe", "Could not open draft", failure);
+            reviewStatus.setText(R.string.audio_draft_open_failed);
+            reviewStatus.setVisibility(View.VISIBLE);
+            ui.scrollTo(reviewStatus);
         }
     }
 
@@ -207,11 +248,28 @@ public final class MainActivity extends Activity {
             value.optDouble("rtf"), value.optDouble("total_seconds"));
         measurements.setText(timings);
         reviewWarning.setVisibility("error".equals(value.optString("punctuation_status")) ? View.VISIBLE : View.GONE);
-        message(getString(R.string.main_result_ready));
+        reviewStatus.setVisibility(View.GONE);
+        toolsStatus.setVisibility(View.GONE);
+        message("");
     }
+
+    private void requestRecognition() {
+        if (busy || recording || source == null) return;
+        if (result == null) {
+            recognize();
+            return;
+        }
+        new AlertDialog.Builder(this).setTitle(R.string.audio_replace_title).setMessage(R.string.audio_replace_message)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.main_recognize, (dialog, button) -> recognize()).show();
+    }
+
     private void recognize() {
         if (busy || recording || source == null) return;
-        busy = true; clearResult(); controls();
+        busy = true;
+        preloadForReview = false;
+        message(getString(R.string.audio_recognizing));
+        controls();
         File input = source;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         worker.execute(() -> {
@@ -227,9 +285,9 @@ public final class MainActivity extends Activity {
                     done();
                     preloadForReview = true;
                     prepareForReview();
-                    ui.scrollTo(review);
+                    show(Step.TEXT);
                 });
-            } catch (Throwable e) { error(e); }
+            } catch (Throwable e) { error(e, R.string.audio_recognize_failed); }
         });
     }
     private void prepareForReview() {
@@ -255,9 +313,13 @@ public final class MainActivity extends Activity {
     private void done() {
         busy = false; getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); controls();
     }
-    private void error(Throwable error) {
+    private void error(Throwable error, int guidance) {
         android.util.Log.e("GigaAmProbe", "Operation failed", error);
-        runOnUiThread(() -> { message("Ошибка: " + error.getClass().getSimpleName() + "\n" + error.getMessage()); done(); });
+        runOnUiThread(() -> {
+            if (isDestroyed()) return;
+            message(getString(guidance));
+            done();
+        });
     }
 
     @Override public void onActivityResult(int request, int code, Intent data) {
@@ -277,19 +339,26 @@ public final class MainActivity extends Activity {
                         if (count > 8 * 1024 * 1024) throw new IOException("Для проверки нужен WAV до 120 секунд.");
                         out.write(buffer, 0, n);
                     }
-                } catch (Throwable e) { error(e); return; }
+                } catch (Throwable e) {
+                    deleteIncompleteImport(imported);
+                    error(e, R.string.audio_import_failed);
+                    return;
+                }
                 try {
                     WaveAudio.read(imported);
                     File audio = new File(getFilesDir(), "import.wav");
                     Files.move(imported.toPath(), audio.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
                     runOnUiThread(() -> {
+                        if (isDestroyed()) return;
                         source = audio;
-                        clearResult();
                         sourceLabel.setText(R.string.main_imported_audio);
                         message("");
                         done();
                     });
-                } catch (Throwable e) { error(e); }
+                } catch (Throwable e) {
+                    deleteIncompleteImport(imported);
+                    error(e, R.string.audio_import_failed);
+                }
             });
         } else if (request == 11 && result != null) {
             try {
@@ -308,6 +377,11 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void deleteIncompleteImport(File file) {
+        if (file.exists() && !file.delete())
+            android.util.Log.w("GigaAmProbe", "Could not remove incomplete WAV");
+    }
+
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] grants) {
         super.onRequestPermissionsResult(request, permissions, grants);
         if (request == 20 && grants.length > 0 && grants[0] == PackageManager.PERMISSION_GRANTED) startRecording();
@@ -319,7 +393,8 @@ public final class MainActivity extends Activity {
         }
         try {
             microphone = MicrophoneRecording.start(this);
-            recording = true; clearResult(); controls();
+            recording = true;
+            controls();
             sourceLabel.setText(getString(R.string.main_recording_timer, 0, 0));
             message("Идёт запись. Держите приложение открытым.");
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -335,7 +410,7 @@ public final class MainActivity extends Activity {
                 } catch (Throwable e) {
                     runOnUiThread(() -> sourceLabel.setText(source == null
                         ? R.string.main_audio_empty : R.string.main_previous_audio));
-                    error(e);
+                    error(e, R.string.audio_record_failed);
                 }
                 finally {
                     runOnUiThread(() -> {
@@ -346,17 +421,35 @@ public final class MainActivity extends Activity {
                 }
             });
         } catch (Throwable e) {
-            recording = false; error(e);
+            recording = false; error(e, R.string.audio_record_failed);
         }
     }
     private void stopRecording() {
+        if (!recording || microphone == null) return;
         microphone.stop();
         recording = false; busy = true; controls(); message("Сохранение записи…");
+    }
+
+    @Override public void onBackPressed() {
+        if (recording) stopRecording();
+        else if (busy) Toast.makeText(this, R.string.qwen_wait, Toast.LENGTH_SHORT).show();
+        else if (step == Step.TEXT) show(Step.AUDIO);
+        else if (step == Step.AUDIO) show(Step.HOME);
+        else super.onBackPressed();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        state.putString("audio_step", step.name());
+        if (source != null) {
+            state.putString("audio_source", source.getName());
+            state.putString("audio_label", sourceLabel.getText().toString());
+        }
+        super.onSaveInstanceState(state);
     }
     @Override protected void onPause() {
         resumed = false;
         if (recording) stopRecording();
-        if (result != null) {
+        if (!busy && result != null) {
             try { result.put("text", checkedText.getText().toString()); persist(result); }
             catch (Exception e) { android.util.Log.e("GigaAmProbe", "Save failed", e); }
         }

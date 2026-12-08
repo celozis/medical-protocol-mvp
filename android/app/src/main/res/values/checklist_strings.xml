@@ -18,9 +18,9 @@
     <string name="checklist_field_options">Действия с полем «%1$s»</string>
     <string name="checklist_recording_field">Поле «%1$s»</string>
     <string name="checklist_clear">Очистить ответ</string>
-    <string name="checklist_next">Следующий блок</string>
-    <string name="checklist_review">К сводке</string>
-    <string name="checklist_finish">Завершить осмотр</string>
+    <item type="id" name="checklist_next_block"/>
+    <string name="checklist_next">Далее · %1$s</string>
+    <string name="checklist_review">Проверить ответы</string>
     <string name="checklist_menu">К действиям с осмотром</string>
     <string name="checklist_actions">Действия с осмотром</string>
     <string name="checklist_hide_actions">Скрыть действия с осмотром</string>

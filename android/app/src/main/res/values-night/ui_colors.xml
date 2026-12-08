@@ -17,4 +17,8 @@
     <color name="ui_danger">#FFB4BF</color>
     <color name="ui_on_danger">#54121F</color>
     <color name="ui_scrim">#B3000610</color>
+    <color name="ui_step_header">#202F44</color>
+    <color name="ui_step_text">#EDF3FC</color>
+    <color name="ui_step_muted">#BAC9DD</color>
+    <color name="ui_step_track">#778DA6</color>
 </resources>

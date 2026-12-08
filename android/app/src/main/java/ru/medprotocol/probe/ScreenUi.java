@@ -12,6 +12,9 @@ import android.graphics.drawable.RippleDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.os.Build;
 import android.text.InputType;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.RelativeSizeSpan;
 import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
@@ -23,6 +26,7 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.RadioButton;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
@@ -33,9 +37,11 @@ final class ScreenUi {
     private static final int WRAP = LinearLayout.LayoutParams.WRAP_CONTENT;
     private static final int[] DISABLED = {-android.R.attr.state_enabled};
     private static final int[] FOCUSED = {android.R.attr.state_focused};
+    private static final int[] CHECKED = {android.R.attr.state_checked};
     private static final int[] DEFAULT = {};
     private final Activity activity;
     private ScrollView scroll;
+    private boolean guided;
 
     ScreenUi(Activity activity) {
         this.activity = activity;
@@ -58,32 +64,52 @@ final class ScreenUi {
     LinearLayout page() { return page(null); }
 
     LinearLayout page(LinearLayout footer) {
+        return page(null, footer);
+    }
+
+    LinearLayout guidedPage(LinearLayout header, LinearLayout footer) {
+        return page(header, footer);
+    }
+
+    private LinearLayout page(LinearLayout header, LinearLayout footer) {
+        guided = header != null;
         scroll = new ScrollView(activity);
         scroll.setFillViewport(true);
         scroll.setBackgroundColor(color(R.color.ui_canvas));
-        LinearLayout page = new LinearLayout(activity) {
+        LinearLayout guidedBody = header == null ? null : column();
+        LinearLayout container = new LinearLayout(activity) {
             @Override protected void onMeasure(int widthSpec, int heightSpec) {
                 int width = Math.min(MeasureSpec.getSize(widthSpec), dp(640));
                 int gutter = dp(width >= dp(520) ? 32 : 20);
-                if (getPaddingLeft() != gutter) setPadding(gutter, dp(12), gutter, dp(28));
+                View content = guidedBody == null ? this : guidedBody;
+                if (content.getPaddingLeft() != gutter) {
+                    content.setPadding(gutter, dp(header == null ? 12 : 20), gutter, dp(28));
+                    if (header != null) header.setPadding(gutter, dp(16), gutter, dp(20));
+                }
                 super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), heightSpec);
             }
         };
-        page.setOrientation(LinearLayout.VERTICAL);
-        page.setFocusableInTouchMode(true);
-        scroll.addView(page, new FrameLayout.LayoutParams(MATCH, WRAP, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setFocusableInTouchMode(true);
+        if (header != null) {
+            container.setBackgroundColor(color(R.color.ui_surface));
+            header.setBackgroundColor(color(R.color.ui_step_header));
+            add(container, header, 0);
+            add(container, guidedBody, 0);
+        }
+        scroll.addView(container, new FrameLayout.LayoutParams(MATCH, WRAP, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
         View root = scroll;
         if (footer != null) {
             LinearLayout frame = column();
-            frame.setBackgroundColor(color(R.color.ui_canvas));
+            frame.setBackgroundColor(color(guided ? R.color.ui_surface : R.color.ui_canvas));
             frame.addView(scroll, new LinearLayout.LayoutParams(MATCH, 0, 1));
             frame.addView(footer, new LinearLayout.LayoutParams(MATCH, WRAP));
             root = frame;
         }
         activity.setContentView(root);
-        page.requestFocus();
+        container.requestFocus();
         applyInsets(root);
-        return page;
+        return guidedBody == null ? container : guidedBody;
     }
 
     @SuppressWarnings("deprecation")
@@ -130,6 +156,8 @@ final class ScreenUi {
         });
     }
 
+    void scrollToTop() { scroll.scrollTo(0, 0); }
+
     void add(LinearLayout parent, View child, int gap) {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(MATCH, WRAP);
         params.topMargin = dp(gap);
@@ -169,9 +197,56 @@ final class ScreenUi {
     }
 
     TextView heading(LinearLayout parent, String label, int size, int gap) {
-        TextView view = text(parent, label, size, true, R.color.ui_ink, gap);
+        return heading(parent, label, size, R.color.ui_ink, gap);
+    }
+
+    TextView heading(LinearLayout parent, String label, int size, int tone, int gap) {
+        TextView view = text(parent, label, size, true, tone, gap);
         if (Build.VERSION.SDK_INT >= 28) view.setAccessibilityHeading(true);
         return view;
+    }
+
+    void stepProgress(LinearLayout header, int step, int count) {
+        LinearLayout track = new LinearLayout(activity);
+        track.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        for (int i = 0; i < count; i++) {
+            View mark = new View(activity);
+            mark.setBackgroundColor(color(i <= step ? R.color.ui_step_text : R.color.ui_step_track));
+            LinearLayout.LayoutParams space = new LinearLayout.LayoutParams(0, dp(3), 1);
+            if (i > 0) space.setMarginStart(dp(4));
+            track.addView(mark, space);
+        }
+        add(header, track, 8);
+    }
+
+    void audioHeader(LinearLayout header, int title, int step) {
+        header.removeAllViews();
+        text(header, activity.getString(step == 0 ? R.string.app_name : R.string.audio_workflow),
+            14, true, R.color.ui_step_muted, 0);
+        heading(header, activity.getString(title), 28, R.color.ui_step_text, 6);
+        if (step > 0) {
+            text(header, activity.getString(R.string.audio_step, step), 14, true, R.color.ui_step_muted, 8);
+            stepProgress(header, step - 1, 3);
+        }
+    }
+
+    Button choice(LinearLayout parent, int titleId, int descriptionId, Runnable onClick) {
+        String title = activity.getString(titleId);
+        String description = activity.getString(descriptionId);
+        Button choice = button(parent, title, 0, Action.QUIET, 0);
+        SpannableString label = new SpannableString(title + "\n" + description);
+        label.setSpan(new RelativeSizeSpan(.875f), title.length() + 1, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        choice.setText(label);
+        choice.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null,
+            icon(R.drawable.ui_arrow, color(R.color.ui_primary)), null);
+        choice.setOnClickListener(v -> onClick.run());
+        return choice;
+    }
+
+    void divider(LinearLayout parent) {
+        View rule = new View(activity);
+        rule.setBackgroundColor(color(R.color.ui_border));
+        parent.addView(rule, new LinearLayout.LayoutParams(MATCH, dp(1)));
     }
 
     TextView text(LinearLayout parent, String label, int size, boolean bold, int tone, int gap) {
@@ -237,7 +312,7 @@ final class ScreenUi {
                 border = fill;
                 break;
             case QUIET:
-                fill = color(R.color.ui_soft);
+                fill = guided ? Color.TRANSPARENT : color(R.color.ui_soft);
                 border = fill;
                 break;
             case SECONDARY:
@@ -246,10 +321,11 @@ final class ScreenUi {
         int disabledText = color(R.color.ui_muted);
         int disabledFill = color(R.color.ui_soft);
         int focusFill = color(R.color.ui_surface);
+        int radius = guided ? 6 : 12;
         StateListDrawable states = new StateListDrawable();
-        states.addState(DISABLED, shape(disabledFill, 12, disabledFill, 1));
-        states.addState(FOCUSED, shape(focusFill, 12, color(R.color.ui_focus), 3));
-        states.addState(DEFAULT, shape(fill, 12, border, 1));
+        states.addState(DISABLED, shape(disabledFill, radius, disabledFill, 1));
+        states.addState(FOCUSED, shape(focusFill, radius, color(R.color.ui_focus), 3));
+        states.addState(DEFAULT, shape(fill, radius, border, 1));
         int focusText = color(R.color.ui_primary);
         view.setBackground(new RippleDrawable(ColorStateList.valueOf(withAlpha(text, 52)), states, null));
         ColorStateList foreground = new ColorStateList(new int[][] {DISABLED, FOCUSED, DEFAULT},
@@ -257,6 +333,23 @@ final class ScreenUi {
         view.setTextColor(foreground);
         view.setCompoundDrawablesRelativeWithIntrinsicBounds(icon == 0 ? null : icon(icon, text), null, null, null);
         view.setCompoundDrawableTintList(foreground);
+    }
+
+    void styleChoice(RadioButton button) {
+        int ink = color(R.color.ui_ink);
+        int muted = color(R.color.ui_muted);
+        int primary = color(R.color.ui_primary);
+        StateListDrawable states = new StateListDrawable();
+        states.addState(DISABLED, shape(color(R.color.ui_soft), 6, color(R.color.ui_border), 1));
+        states.addState(FOCUSED, shape(color(R.color.ui_soft), 6, color(R.color.ui_focus), 3));
+        states.addState(CHECKED, shape(color(R.color.ui_soft), 6, primary, 2));
+        states.addState(DEFAULT, shape(color(R.color.ui_surface), 6, color(R.color.ui_outline), 1));
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(withAlpha(primary, 40)), states, null));
+        button.setButtonTintList(new ColorStateList(new int[][] {DISABLED, CHECKED, DEFAULT},
+            new int[] {muted, primary, muted}));
+        button.setTextColor(new ColorStateList(new int[][] {DISABLED, CHECKED, DEFAULT},
+            new int[] {muted, primary, ink}));
+        button.setPaddingRelative(dp(6), dp(4), dp(5), dp(4));
     }
 
     Button disclosure(LinearLayout parent, String label, String expandedLabel, LinearLayout panel, int gap) {
@@ -290,17 +383,18 @@ final class ScreenUi {
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
             | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         input.setGravity(Gravity.TOP | Gravity.START);
-        input.setMinLines(lines);
         input.setMinHeight(dp(48));
+        if (lines > 1) input.setMinLines(lines);
         typography(input, 16, false);
         input.setTextColor(color(R.color.ui_ink));
         input.setHintTextColor(color(R.color.ui_muted));
         input.setBackgroundTintList(null);
         StateListDrawable border = new StateListDrawable();
-        int fill = color(R.color.ui_canvas);
-        border.addState(DISABLED, shape(color(R.color.ui_soft), 12, color(R.color.ui_border), 1));
-        border.addState(FOCUSED, shape(fill, 12, color(R.color.ui_focus), 2));
-        border.addState(DEFAULT, shape(fill, 12, color(R.color.ui_outline), 1));
+        int fill = color(guided ? R.color.ui_surface : R.color.ui_canvas);
+        int radius = guided ? 6 : 12;
+        border.addState(DISABLED, shape(color(R.color.ui_soft), radius, color(R.color.ui_border), 1));
+        border.addState(FOCUSED, shape(fill, radius, color(R.color.ui_focus), 2));
+        border.addState(DEFAULT, shape(fill, radius, color(R.color.ui_outline), 1));
         input.setBackground(border);
         input.setPaddingRelative(dp(12), dp(12), dp(12), dp(12));
         return input;

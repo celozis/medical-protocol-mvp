@@ -37,7 +37,7 @@ final class ChecklistScreenChecks {
     private static final String FIRST = "Время осмотра", SECOND = "Повод осмотра";
     private static final String WAITING = "Распознаём ответ. Подождите немного";
     private static final String NEW = "Начать новый осмотр", MENU = "К действиям с осмотром";
-    private static final String NEXT = "Следующий блок", FINISH = "К сводке";
+    private static final String NEXT = "Далее", FINISH = "Проверить ответы";
     private static final String STOP = "Остановить запись", SECTIONS = "Блоки осмотра";
     private static final String INSPECTION = "Сведения об осмотре", DIAGNOSIS = "Диагноз";
     private static final String ANAMNESIS = "Особенности анамнеза", PHYSICAL = "Физикальное исследование";
@@ -68,7 +68,9 @@ final class ChecklistScreenChecks {
             app.checklistStore = new ChecklistStore(new File(directory, "current.json"));
             home = test.startActivitySync(new Intent(app, MainActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-            require(visible(home, "Записать диалог"), "Главный экран сохраняет запись диалога");
+            tap(home, "Черновик из аудио");
+            require(visible(home, "Записать диалог"), "Из режима черновика доступна запись диалога");
+            tap(home, "К выбору режима");
             checklist = launchFromHome("Опрос по чек-листу", ChecklistActivity.class.getName());
             emptyAndCompleteness();
             recordingAndTransitions();
@@ -150,7 +152,7 @@ final class ChecklistScreenChecks {
         tap(checklist, NEXT);
         choose("Назначена премедикация?", "Нет");
         require(editor("Премедикация") == null, "Отсутствующую премедикацию можно пропустить одним ответом");
-        tap(checklist, "Завершить осмотр");
+        tap(checklist, FINISH);
         for (String section : Arrays.asList(INSPECTION, DIAGNOSIS, ANAMNESIS, PHYSICAL, RESULTS,
                 "Оценки по шкалам", "Совместный осмотр при невозможности анестезиологического пособия",
                 "Планируемое пособие и профилактика")) {
@@ -368,7 +370,7 @@ final class ChecklistScreenChecks {
         test.waitForIdleSync();
         Instrumentation.ActivityMonitor openedChecklist = test.addMonitor(ChecklistActivity.class.getName(), null, false);
         try {
-            withPicker(Intent.ACTION_OPEN_DOCUMENT, sessionFile, true, () -> tap(home, OPEN));
+            withPicker(Intent.ACTION_OPEN_DOCUMENT, sessionFile, true, () -> tap(home, "Открыть сохранённый сеанс"));
             checklist = openedChecklist.waitForActivityWithTimeout(8000);
             require(checklist != null, "JSON опроса открывается через общую кнопку на главном экране");
             openSummaryBlock(INSPECTION);
@@ -450,6 +452,8 @@ final class ChecklistScreenChecks {
         await(() -> onMain(() -> {
             for (Button button : find(activity.getWindow().getDecorView(), Button.class)) {
                 if (button.isEnabled() && (label.contentEquals(button.getText())
+                        || button.getText().toString().startsWith(label + "\n")
+                        || label.equals(NEXT) && button.getId() == R.id.checklist_next_block
                         || button.getContentDescription() != null && label.contentEquals(button.getContentDescription()))) {
                     button.requestRectangleOnScreen(new Rect(0, 0, button.getWidth(), button.getHeight()), true);
                     button.performClick();
